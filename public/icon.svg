@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#600010"/>
+      <stop offset="100%" stop-color="#3A0009"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F1D57A"/>
+      <stop offset="50%" stop-color="#D4AF37"/>
+      <stop offset="100%" stop-color="#A6821E"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <rect x="28" y="28" width="456" height="456" rx="90" fill="none" stroke="url(#gold)" stroke-width="6" stroke-opacity="0.85"/>
+  <rect x="44" y="44" width="424" height="424" rx="76" fill="none" stroke="#D4AF37" stroke-width="2" stroke-opacity="0.35"/>
+
+  <!-- Monogram JM -->
+  <text x="256" y="275" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-weight="700" font-size="188" letter-spacing="-6" fill="url(#gold)">JM</text>
+
+  <!-- Subtle Gold Rule -->
+  <rect x="148" y="310" width="216" height="4" rx="2" fill="url(#gold)"/>
+
+  <!-- Subtitle -->
+  <text x="256" y="362" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-weight="700" font-size="34" letter-spacing="10" fill="#FDFCFB">ALQUILER</text>
+</svg>

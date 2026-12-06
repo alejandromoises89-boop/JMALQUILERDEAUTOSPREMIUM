@@ -18,6 +18,8 @@ import {
 } from 'lucide-react';
 import { AdminDashboard } from './components/AdminDashboard';
 import { BookingModal } from './components/BookingModal';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import { VehicleCard } from './components/VehicleCard';
 import {
   CORPORATE_WA,
@@ -199,8 +201,10 @@ const App: React.FC = () => {
             ))}
           </nav>
 
-          {/* Zone 3: Single Primary Action */}
-          <div className="flex items-center gap-3 shrink-0">
+          {/* Zone 3: Install App + Primary Action */}
+          <div className="flex items-center gap-2.5 shrink-0">
+            <PWAInstallButton variant="header" />
+
             {activeTab === Tab.ADMIN ? (
               <button
                 type="button"
@@ -257,6 +261,9 @@ const App: React.FC = () => {
                 {item.label}
               </button>
             ))}
+            <div className="pt-2 border-t border-white/10">
+              <PWAInstallButton variant="drawer" onAction={() => setMobileMenuOpen(false)} />
+            </div>
           </div>
         )}
       </header>
@@ -747,6 +754,9 @@ const App: React.FC = () => {
           }}
         />
       )}
+
+      {/* OFFLINE CONNECTIVITY INDICATOR */}
+      <OfflineIndicator />
     </div>
   );
 };
