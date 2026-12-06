@@ -1,0 +1,10 @@
+{
+  "name": "JM Alquiler - Premium Car Management",
+  "description": "A sophisticated car rental management system with real-time currency conversion, reservation tracking, and AI-powered business insights.",
+  "requestFramePermissions": [
+    "camera"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

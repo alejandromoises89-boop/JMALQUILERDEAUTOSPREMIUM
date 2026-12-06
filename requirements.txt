@@ -1,0 +1,7 @@
+
+streamlit
+pandas
+plotly
+google-generativeai
+streamlit-drawable-canvas
+firebase-admin
