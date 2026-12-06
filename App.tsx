@@ -648,6 +648,15 @@ const App: React.FC = () => {
                     </p>
                   </div>
 
+                  {apiService.isStaticMode() && (
+                    <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-relaxed">
+                      Estás navegando una compilación estática sin servidor conectado. Para operar el
+                      Panel Ejecutivo y reservas en Supabase, configura la variable{' '}
+                      <code className="font-mono font-semibold">VITE_API_BASE_URL</code> en GitHub
+                      Actions o abre el enlace publicado del servidor.
+                    </div>
+                  )}
+
                   {authError && (
                     <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-800">
                       {authError}

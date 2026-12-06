@@ -70,7 +70,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
             <div className="bg-[#600010] text-white px-6 py-4 flex items-center justify-between">
               <div className="flex items-center gap-3">
                 <img
-                  src="/pwa-192x192.png"
+                  src={`${import.meta.env.BASE_URL}pwa-192x192.png`}
                   alt="JM Alquiler"
                   className="w-10 h-10 rounded-xl border border-[#D4AF37]/60"
                 />

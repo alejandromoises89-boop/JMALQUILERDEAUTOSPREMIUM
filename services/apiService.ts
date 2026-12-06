@@ -1,3 +1,4 @@
+import { INITIAL_FLEET } from '../constants';
 import {
   AppData,
   Expense,
@@ -9,6 +10,13 @@ import {
 } from '../types';
 
 let memoryAdminToken: string | null = null;
+let detectedStaticHost = false;
+
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+
+function apiUrl(path: string): string {
+  return `${API_BASE}${path}`;
+}
 
 function authHeaders(): HeadersInit {
   const headers: Record<string, string> = {
@@ -21,6 +29,16 @@ function authHeaders(): HeadersInit {
 }
 
 async function parseJsonOrThrow<T>(res: Response): Promise<T> {
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    if (res.status === 404 || res.status === 405) {
+      detectedStaticHost = true;
+      throw new Error(
+        'Servidor API no disponible en este alojamiento estático. Configura VITE_API_BASE_URL o abre el enlace completo del servidor.'
+      );
+    }
+    throw new Error(`Error ${res.status}`);
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new Error((data as any)?.error || `Error ${res.status}`);
@@ -37,9 +55,26 @@ export const apiService = {
     return Boolean(memoryAdminToken);
   },
 
+  isStaticMode(): boolean {
+    return detectedStaticHost;
+  },
+
   async getPublicCatalog(): Promise<PublicCatalogData> {
-    const res = await fetch('/api/public/catalog');
-    return parseJsonOrThrow<PublicCatalogData>(res);
+    try {
+      const res = await fetch(apiUrl('/api/public/catalog'));
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        detectedStaticHost = true;
+        return { fleet: INITIAL_FLEET, occupiedRanges: [], storageBackend: 'local' };
+      }
+      detectedStaticHost = false;
+      return await parseJsonOrThrow<PublicCatalogData>(res);
+    } catch (err) {
+      if (detectedStaticHost) {
+        return { fleet: INITIAL_FLEET, occupiedRanges: [], storageBackend: 'local' };
+      }
+      throw err;
+    }
   },
 
   async lookupClientBenefit(ci: string): Promise<{
@@ -49,7 +84,8 @@ export const apiService = {
     discountPercent?: number;
     depositExempt?: boolean;
   }> {
-    const res = await fetch(`/api/public/client-benefit?ci=${encodeURIComponent(ci)}`);
+    if (detectedStaticHost) return { found: false };
+    const res = await fetch(apiUrl(`/api/public/client-benefit?ci=${encodeURIComponent(ci)}`));
     return parseJsonOrThrow(res);
   },
 
@@ -68,7 +104,7 @@ export const apiService = {
     comprobante?: string;
     notas?: string;
   }): Promise<Reservation> {
-    const res = await fetch('/api/reservations', {
+    const res = await fetch(apiUrl('/api/reservations'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -78,12 +114,12 @@ export const apiService = {
 
   // --- ADMIN AUTH ---
   async getAuthStatus(): Promise<{ mode: 'env' | 'claimed' | 'unclaimed'; configured: boolean }> {
-    const res = await fetch('/api/auth/status');
+    const res = await fetch(apiUrl('/api/auth/status'));
     return parseJsonOrThrow(res);
   },
 
   async claimAdminPasscode(passcode: string): Promise<string> {
-    const res = await fetch('/api/auth/claim', {
+    const res = await fetch(apiUrl('/api/auth/claim'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ passcode }),
@@ -94,7 +130,7 @@ export const apiService = {
   },
 
   async loginAdmin(passcode: string): Promise<string> {
-    const res = await fetch('/api/auth/login', {
+    const res = await fetch(apiUrl('/api/auth/login'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ passcode }),
@@ -110,7 +146,7 @@ export const apiService = {
 
   // --- ADMIN DATA ---
   async getAdminOverview(): Promise<AppData> {
-    const res = await fetch('/api/admin/overview', {
+    const res = await fetch(apiUrl('/api/admin/overview'), {
       headers: authHeaders(),
     });
     return parseJsonOrThrow<AppData>(res);
@@ -135,7 +171,7 @@ export const apiService = {
     overrideTotalBrl?: number;
     notas?: string;
   }): Promise<Reservation> {
-    const res = await fetch('/api/admin/reservations', {
+    const res = await fetch(apiUrl('/api/admin/reservations'), {
       method: 'POST',
       headers: authHeaders(),
       body: JSON.stringify(payload),
@@ -144,7 +180,7 @@ export const apiService = {
   },
 
   async updateReservation(id: string, patch: Partial<Reservation>): Promise<Reservation> {
-    const res = await fetch(`/api/admin/reservations/${encodeURIComponent(id)}`, {
+    const res = await fetch(apiUrl(`/api/admin/reservations/${encodeURIComponent(id)}`), {
       method: 'PATCH',
       headers: authHeaders(),
       body: JSON.stringify(patch),
@@ -153,7 +189,7 @@ export const apiService = {
   },
 
   async deleteReservation(id: string): Promise<void> {
-    const res = await fetch(`/api/admin/reservations/${encodeURIComponent(id)}`, {
+    const res = await fetch(apiUrl(`/api/admin/reservations/${encodeURIComponent(id)}`), {
       method: 'DELETE',
       headers: authHeaders(),
     });
@@ -161,7 +197,7 @@ export const apiService = {
   },
 
   async upsertVehicle(vehicle: Vehicle): Promise<Vehicle> {
-    const res = await fetch(`/api/admin/vehicles/${encodeURIComponent(vehicle.id)}`, {
+    const res = await fetch(apiUrl(`/api/admin/vehicles/${encodeURIComponent(vehicle.id)}`), {
       method: 'PUT',
       headers: authHeaders(),
       body: JSON.stringify(vehicle),
@@ -172,7 +208,7 @@ export const apiService = {
   async saveFixedClient(
     client: Omit<FixedClient, 'id' | 'totalRentals' | 'totalSpentBrl' | 'createdAt'> & { id?: string }
   ): Promise<FixedClient> {
-    const res = await fetch('/api/admin/clients', {
+    const res = await fetch(apiUrl('/api/admin/clients'), {
       method: 'POST',
       headers: authHeaders(),
       body: JSON.stringify(client),
@@ -181,7 +217,7 @@ export const apiService = {
   },
 
   async deleteFixedClient(id: string): Promise<void> {
-    const res = await fetch(`/api/admin/clients/${encodeURIComponent(id)}`, {
+    const res = await fetch(apiUrl(`/api/admin/clients/${encodeURIComponent(id)}`), {
       method: 'DELETE',
       headers: authHeaders(),
     });
@@ -189,7 +225,7 @@ export const apiService = {
   },
 
   async addExpense(expense: Omit<Expense, 'id'>): Promise<Expense> {
-    const res = await fetch('/api/admin/expenses', {
+    const res = await fetch(apiUrl('/api/admin/expenses'), {
       method: 'POST',
       headers: authHeaders(),
       body: JSON.stringify(expense),
@@ -198,7 +234,7 @@ export const apiService = {
   },
 
   async deleteExpense(id: string): Promise<void> {
-    const res = await fetch(`/api/admin/expenses/${encodeURIComponent(id)}`, {
+    const res = await fetch(apiUrl(`/api/admin/expenses/${encodeURIComponent(id)}`), {
       method: 'DELETE',
       headers: authHeaders(),
     });
@@ -208,7 +244,7 @@ export const apiService = {
   async addMaintenanceLog(
     log: Omit<MaintenanceLog, 'id' | 'createdAt'> & { syncExpense?: boolean }
   ): Promise<MaintenanceLog> {
-    const res = await fetch('/api/admin/maintenance', {
+    const res = await fetch(apiUrl('/api/admin/maintenance'), {
       method: 'POST',
       headers: authHeaders(),
       body: JSON.stringify(log),
@@ -217,7 +253,7 @@ export const apiService = {
   },
 
   async deleteMaintenanceLog(id: string): Promise<void> {
-    const res = await fetch(`/api/admin/maintenance/${encodeURIComponent(id)}`, {
+    const res = await fetch(apiUrl(`/api/admin/maintenance/${encodeURIComponent(id)}`), {
       method: 'DELETE',
       headers: authHeaders(),
     });
@@ -225,7 +261,7 @@ export const apiService = {
   },
 
   async analyzeBusiness(rates: { PYG: number; USD: number }): Promise<string> {
-    const res = await fetch('/api/ai/analyze', {
+    const res = await fetch(apiUrl('/api/ai/analyze'), {
       method: 'POST',
       headers: authHeaders(),
       body: JSON.stringify({ rates }),
