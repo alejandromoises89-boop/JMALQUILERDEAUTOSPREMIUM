@@ -2,11 +2,8 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
 
-const rawBase = process.env.VITE_BASE_PATH || '/';
-const basePath = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
-
 export default defineConfig({
-  base: basePath,
+  base: './',
   plugins: [
     react(),
     VitePWA({
@@ -21,7 +18,7 @@ export default defineConfig({
         'pwa-maskable-512x512.png',
       ],
       manifest: {
-        id: basePath,
+        id: './',
         name: 'JM Alquiler - Premium Car Management',
         short_name: 'JM Alquiler',
         description:
@@ -31,24 +28,24 @@ export default defineConfig({
         background_color: '#490514',
         display: 'standalone',
         orientation: 'any',
-        start_url: basePath,
-        scope: basePath,
+        start_url: './',
+        scope: './',
         categories: ['business', 'travel'],
         icons: [
           {
-            src: `${basePath}pwa-192x192.png`,
+            src: './pwa-192x192.png',
             sizes: '192x192',
             type: 'image/png',
             purpose: 'any',
           },
           {
-            src: `${basePath}pwa-512x512.png`,
+            src: './pwa-512x512.png',
             sizes: '512x512',
             type: 'image/png',
             purpose: 'any',
           },
           {
-            src: `${basePath}pwa-maskable-512x512.png`,
+            src: './pwa-maskable-512x512.png',
             sizes: '512x512',
             type: 'image/png',
             purpose: 'maskable',
@@ -57,7 +54,7 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-        navigateFallback: `${basePath}index.html`,
+        navigateFallback: 'index.html',
         navigateFallbackDenylist: [/\/api\//],
         runtimeCaching: [
           {
@@ -104,7 +101,7 @@ export default defineConfig({
           },
           {
             urlPattern: ({ url }) =>
-              url.pathname.startsWith('/api/public/') || url.pathname === '/api/auth/status',
+              url.pathname.includes('/api/public/') || url.pathname.endsWith('/api/auth/status'),
             handler: 'NetworkFirst',
             options: {
               cacheName: 'jm-public-api-cache',
