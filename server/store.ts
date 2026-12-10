@@ -11,6 +11,8 @@ import {
   PublicCatalogData,
   Reservation,
   Vehicle,
+  VehicleStatus,
+  VehicleStatusMode,
 } from '../types.ts';
 
 interface LocalDatabaseSchema {
@@ -86,14 +88,107 @@ function getSupabaseClient(): SupabaseClient | null {
   return createClient(url, key, { auth: { persistSession: false } });
 }
 
-function mapVehicleFromDb(row: any): Vehicle {
-  const fallback = INITIAL_FLEET.find((v) => v.id === String(row.id));
+function sanitizeImageRef(raw?: string | null): string | undefined {
+  const s = String(raw || '').trim();
+  if (!s) return undefined;
+  if (
+    s.startsWith('/') ||
+    s.startsWith('./') ||
+    /^https?:\/\//i.test(s) ||
+    /^data:image\/(png|jpeg|jpg|webp);base64,/i.test(s)
+  ) {
+    return s;
+  }
+  return undefined;
+}
+
+function getTodayParaguayYmd(): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Asuncion',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
+  } catch {
+    return new Date().toISOString().slice(0, 10);
+  }
+}
+
+interface CabinGalleryEntry {
+  rearImg?: string;
+  trunkImg?: string;
+}
+
+interface StatusOverrideEntry {
+  mode: VehicleStatusMode;
+  estado?: VehicleStatus;
+}
+
+function resolveEffectiveVehicleStatus(
+  vehicleId: string,
+  vehicleName: string,
+  dbEstado: string,
+  reservations: { vehicleId: string; auto?: string; inicio: string; fin: string; status: string }[],
+  statusOverrides: Record<string, StatusOverrideEntry>,
+  todayYmd: string
+): { estado: VehicleStatus; statusMode: VehicleStatusMode } {
+  const override = statusOverrides[vehicleId];
+  if (override?.mode === 'manual' && override.estado) {
+    return { estado: override.estado, statusMode: 'manual' };
+  }
+  if (dbEstado === 'En Taller') {
+    return { estado: 'En Taller', statusMode: 'auto' };
+  }
+  const hasActiveRentalToday = reservations.some(
+    (r) =>
+      r.status !== 'Cancelada' &&
+      r.status !== 'Completada' &&
+      (r.vehicleId === vehicleId || (r.auto && r.auto === vehicleName)) &&
+      (r.status === 'En Curso' || (r.inicio <= todayYmd && r.fin >= todayYmd))
+  );
+  if (hasActiveRentalToday) {
+    return { estado: 'Alquilado', statusMode: 'auto' };
+  }
+  return { estado: 'Disponible', statusMode: 'auto' };
+}
+
+function mapVehicleFromDb(
+  row: any,
+  interiorPhotoMap?: Record<string, string>,
+  cabinGalleryMap?: Record<string, CabinGalleryEntry>,
+  reservations: { vehicleId: string; auto?: string; inicio: string; fin: string; status: string }[] = [],
+  statusOverrides: Record<string, StatusOverrideEntry> = {},
+  todayYmd: string = getTodayParaguayYmd()
+): Vehicle {
+  const id = String(row.id);
+  const fallback = INITIAL_FLEET.find((v) => v.id === id);
+  const rawInterior = interiorPhotoMap ? sanitizeImageRef(interiorPhotoMap[id]) : undefined;
+  const customInterior =
+    rawInterior &&
+    !rawInterior.endsWith('/vehicles/tucson-interior.jpg') &&
+    !rawInterior.endsWith('/vehicles/vitz-interior.jpg')
+      ? rawInterior
+      : undefined;
+  const gallery = cabinGalleryMap?.[id];
+  const resolved = resolveEffectiveVehicleStatus(
+    id,
+    row.nombre,
+    row.estado,
+    reservations,
+    statusOverrides,
+    todayYmd
+  );
   return {
-    id: String(row.id),
+    id,
     nombre: row.nombre,
     precio: Number(row.precio),
     img: row.img || fallback?.img || '',
-    estado: row.estado === 'En Taller' ? 'En Taller' : 'Disponible',
+    interiorImg: customInterior,
+    rearImg: sanitizeImageRef(gallery?.rearImg),
+    trunkImg: sanitizeImageRef(gallery?.trunkImg),
+    estado: resolved.estado,
+    statusMode: resolved.statusMode,
     placa: row.placa,
     color: row.color,
     transmision: row.transmision,
@@ -124,7 +219,7 @@ function mapVehicleToDb(v: Vehicle) {
     nombre: v.nombre,
     precio: v.precio,
     img: v.img,
-    estado: v.estado,
+    estado: v.estado === 'En Taller' ? 'En Taller' : 'Disponible',
     placa: v.placa,
     color: v.color,
     transmision: v.transmision,
@@ -302,6 +397,15 @@ function formatSupabaseError(err: { message?: string; code?: string; details?: s
   if (err.code === '42501') {
     return 'Permiso denegado por políticas RLS en Supabase. Usa SUPABASE_SERVICE_ROLE_KEY en Settings > Secrets.';
   }
+  if (err.code === '23505') {
+    if (err.message?.includes('placa') || err.details?.includes('placa')) {
+      return 'Ya existe un vehículo registrado con esa placa.';
+    }
+    return 'Registro duplicado en la base de datos.';
+  }
+  if (err.code === '23503') {
+    return 'No se puede eliminar porque existen registros asociados.';
+  }
   return err.message || err.details || err.hint || (err.code ? `Error Supabase (${err.code})` : 'Error de conexión con Supabase');
 }
 
@@ -357,47 +461,114 @@ export const dbStore = {
     await writeLocalDb(local);
   },
 
+  async getInteriorPhotoMap(): Promise<Record<string, string>> {
+    const val = await this.getSetting('vehicle_interior_photos');
+    return val && typeof val === 'object' && !Array.isArray(val) ? (val as Record<string, string>) : {};
+  },
+
+  async getCabinGalleryMap(): Promise<Record<string, CabinGalleryEntry>> {
+    const val = await this.getSetting('vehicle_cabin_gallery');
+    return val && typeof val === 'object' && !Array.isArray(val)
+      ? (val as Record<string, CabinGalleryEntry>)
+      : {};
+  },
+
+  async getStatusOverrideMap(): Promise<Record<string, StatusOverrideEntry>> {
+    const val = await this.getSetting('vehicle_status_overrides');
+    return val && typeof val === 'object' && !Array.isArray(val)
+      ? (val as Record<string, StatusOverrideEntry>)
+      : {};
+  },
+
   async getPublicCatalog(): Promise<PublicCatalogData> {
+    const todayYmd = getTodayParaguayYmd();
     const supabase = getSupabaseClient();
     if (supabase) {
       await this.ensureSeededSupabase(supabase);
-      const [vehiclesRes, reservationsRes] = await Promise.all([
-        supabase.from('vehicles').select('*').order('id', { ascending: true }),
-        supabase
-          .from('reservations')
-          .select('id, vehicle_id, vehicle_name, inicio, fin, status')
-          .neq('status', 'Cancelada'),
-      ]);
+      const [vehiclesRes, reservationsRes, interiorPhotoMap, cabinGalleryMap, statusOverrideMap] =
+        await Promise.all([
+          supabase.from('vehicles').select('*').order('id', { ascending: true }),
+          supabase
+            .from('reservations')
+            .select('id, vehicle_id, vehicle_name, inicio, fin, status')
+            .neq('status', 'Cancelada'),
+          this.getInteriorPhotoMap().catch(() => ({} as Record<string, string>)),
+          this.getCabinGalleryMap().catch(() => ({} as Record<string, CabinGalleryEntry>)),
+          this.getStatusOverrideMap().catch(() => ({} as Record<string, StatusOverrideEntry>)),
+        ]);
       if (vehiclesRes.error) throw new Error(vehiclesRes.error.message);
       if (reservationsRes.error) throw new Error(reservationsRes.error.message);
 
+      const occupiedRanges = (reservationsRes.data || []).map((r: any) => ({
+        id: String(r.id),
+        vehicleId: String(r.vehicle_id),
+        auto: r.vehicle_name,
+        inicio: r.inicio,
+        fin: r.fin,
+        status: r.status,
+      }));
+
       return {
-        fleet: (vehiclesRes.data || []).map(mapVehicleFromDb),
-        occupiedRanges: (reservationsRes.data || []).map((r: any) => ({
-          id: String(r.id),
-          vehicleId: String(r.vehicle_id),
-          auto: r.vehicle_name,
-          inicio: r.inicio,
-          fin: r.fin,
-          status: r.status,
-        })),
+        fleet: (vehiclesRes.data || []).map((row: any) =>
+          mapVehicleFromDb(
+            row,
+            interiorPhotoMap,
+            cabinGalleryMap,
+            occupiedRanges,
+            statusOverrideMap,
+            todayYmd
+          )
+        ),
+        occupiedRanges,
         storageBackend: 'supabase',
       };
     }
 
     const local = await readLocalDb();
+    const interiorPhotoMap =
+      local.settings['vehicle_interior_photos'] && typeof local.settings['vehicle_interior_photos'] === 'object'
+        ? (local.settings['vehicle_interior_photos'] as Record<string, string>)
+        : {};
+    const cabinGalleryMap =
+      local.settings['vehicle_cabin_gallery'] && typeof local.settings['vehicle_cabin_gallery'] === 'object'
+        ? (local.settings['vehicle_cabin_gallery'] as Record<string, CabinGalleryEntry>)
+        : {};
+    const statusOverrideMap =
+      local.settings['vehicle_status_overrides'] && typeof local.settings['vehicle_status_overrides'] === 'object'
+        ? (local.settings['vehicle_status_overrides'] as Record<string, StatusOverrideEntry>)
+        : {};
+    const occupiedRanges = local.reservations
+      .filter((r) => r.status !== 'Cancelada')
+      .map((r) => ({
+        id: r.id,
+        vehicleId: r.vehicleId,
+        auto: r.auto,
+        inicio: r.inicio,
+        fin: r.fin,
+        status: r.status,
+      }));
+
     return {
-      fleet: local.fleet,
-      occupiedRanges: local.reservations
-        .filter((r) => r.status !== 'Cancelada')
-        .map((r) => ({
-          id: r.id,
-          vehicleId: r.vehicleId,
-          auto: r.auto,
-          inicio: r.inicio,
-          fin: r.fin,
-          status: r.status,
-        })),
+      fleet: local.fleet.map((v) => {
+        const gallery = cabinGalleryMap[v.id];
+        const resolved = resolveEffectiveVehicleStatus(
+          v.id,
+          v.nombre,
+          v.estado,
+          occupiedRanges,
+          statusOverrideMap,
+          todayYmd
+        );
+        return {
+          ...v,
+          interiorImg: sanitizeImageRef(v.interiorImg) || sanitizeImageRef(interiorPhotoMap[v.id]),
+          rearImg: sanitizeImageRef(v.rearImg) || sanitizeImageRef(gallery?.rearImg),
+          trunkImg: sanitizeImageRef(v.trunkImg) || sanitizeImageRef(gallery?.trunkImg),
+          estado: resolved.estado,
+          statusMode: resolved.statusMode,
+        };
+      }),
+      occupiedRanges,
       storageBackend: 'local',
     };
   },
@@ -446,15 +617,28 @@ export const dbStore = {
   },
 
   async getAdminData(): Promise<AppData> {
+    const todayYmd = getTodayParaguayYmd();
     const supabase = getSupabaseClient();
     if (supabase) {
       await this.ensureSeededSupabase(supabase);
-      const [vehiclesRes, clientsRes, reservationsRes, expensesRes, maintRes] = await Promise.all([
+      const [
+        vehiclesRes,
+        clientsRes,
+        reservationsRes,
+        expensesRes,
+        maintRes,
+        interiorPhotoMap,
+        cabinGalleryMap,
+        statusOverrideMap,
+      ] = await Promise.all([
         supabase.from('vehicles').select('*').order('id', { ascending: true }),
         supabase.from('clientes_fijos').select('*').order('created_at', { ascending: false }),
         supabase.from('reservations').select('*').order('fecha_registro', { ascending: false }),
         supabase.from('expenses').select('*').order('fecha', { ascending: false }),
         supabase.from('maintenance_logs').select('*').order('fecha', { ascending: false }),
+        this.getInteriorPhotoMap().catch(() => ({} as Record<string, string>)),
+        this.getCabinGalleryMap().catch(() => ({} as Record<string, CabinGalleryEntry>)),
+        this.getStatusOverrideMap().catch(() => ({} as Record<string, StatusOverrideEntry>)),
       ]);
       if (vehiclesRes.error) throw new Error(formatSupabaseError(vehiclesRes.error));
       if (clientsRes.error) throw new Error(formatSupabaseError(clientsRes.error));
@@ -465,7 +649,16 @@ export const dbStore = {
       const reservations = (reservationsRes.data || []).map(mapReservationFromDb);
       const rawClients = (clientsRes.data || []).map((c: any) => mapClientFromDb(c));
       return {
-        fleet: (vehiclesRes.data || []).map(mapVehicleFromDb),
+        fleet: (vehiclesRes.data || []).map((row: any) =>
+          mapVehicleFromDb(
+            row,
+            interiorPhotoMap,
+            cabinGalleryMap,
+            reservations,
+            statusOverrideMap,
+            todayYmd
+          )
+        ),
         reservations,
         fixedClients: computeClientStats(rawClients, reservations),
         expenses: (expensesRes.data || []).map(mapExpenseFromDb),
@@ -475,8 +668,38 @@ export const dbStore = {
     }
 
     const local = await readLocalDb();
+    const interiorPhotoMap =
+      local.settings['vehicle_interior_photos'] && typeof local.settings['vehicle_interior_photos'] === 'object'
+        ? (local.settings['vehicle_interior_photos'] as Record<string, string>)
+        : {};
+    const cabinGalleryMap =
+      local.settings['vehicle_cabin_gallery'] && typeof local.settings['vehicle_cabin_gallery'] === 'object'
+        ? (local.settings['vehicle_cabin_gallery'] as Record<string, CabinGalleryEntry>)
+        : {};
+    const statusOverrideMap =
+      local.settings['vehicle_status_overrides'] && typeof local.settings['vehicle_status_overrides'] === 'object'
+        ? (local.settings['vehicle_status_overrides'] as Record<string, StatusOverrideEntry>)
+        : {};
     return {
-      fleet: local.fleet,
+      fleet: local.fleet.map((v) => {
+        const gallery = cabinGalleryMap[v.id];
+        const resolved = resolveEffectiveVehicleStatus(
+          v.id,
+          v.nombre,
+          v.estado,
+          local.reservations,
+          statusOverrideMap,
+          todayYmd
+        );
+        return {
+          ...v,
+          interiorImg: sanitizeImageRef(v.interiorImg) || sanitizeImageRef(interiorPhotoMap[v.id]),
+          rearImg: sanitizeImageRef(v.rearImg) || sanitizeImageRef(gallery?.rearImg),
+          trunkImg: sanitizeImageRef(v.trunkImg) || sanitizeImageRef(gallery?.trunkImg),
+          estado: resolved.estado,
+          statusMode: resolved.statusMode,
+        };
+      }),
       reservations: [...local.reservations].sort(
         (a, b) => new Date(b.fechaRegistro).getTime() - new Date(a.fechaRegistro).getTime()
       ),
@@ -723,10 +946,25 @@ export const dbStore = {
       if (!existingRow) throw new Error('Reserva no encontrada.');
       const current = mapReservationFromDb(existingRow);
 
+      const nextVehicleId = patch.vehicleId || current.vehicleId;
+      let nextVehicleName = patch.auto || current.auto;
+      if (nextVehicleId !== current.vehicleId) {
+        const { data: vehRow } = await supabase
+          .from('vehicles')
+          .select('id, nombre')
+          .eq('id', nextVehicleId)
+          .maybeSingle();
+        if (!vehRow) throw new Error('Vehículo destino no encontrado.');
+        nextVehicleName = vehRow.nombre;
+      }
+
       const nextStart = patch.inicio || current.inicio;
       const nextEnd = patch.fin || current.fin;
       const nextStatus = patch.status || current.status;
 
+      if (!isValidYmd(nextStart) || !isValidYmd(nextEnd)) {
+        throw new Error('Formato de fecha inválido. Use YYYY-MM-DD.');
+      }
       if (nextStart > nextEnd) {
         throw new Error('La fecha de devolución debe ser igual o posterior a la de retiro.');
       }
@@ -735,7 +973,7 @@ export const dbStore = {
         const { data: activeRows, error: overlapErr } = await supabase
           .from('reservations')
           .select('id, inicio, fin')
-          .eq('vehicle_id', current.vehicleId)
+          .eq('vehicle_id', nextVehicleId)
           .neq('id', id)
           .neq('status', 'Cancelada');
         if (overlapErr) throw new Error(overlapErr.message);
@@ -750,25 +988,39 @@ export const dbStore = {
         }
       }
 
-      const nextExtra = patch.cargosExtraBrl ?? current.cargosExtraBrl;
+      const nextRate = patch.tarifaDiariaBrl !== undefined ? Number(patch.tarifaDiariaBrl) : current.tarifaDiariaBrl;
+      const nextDiscount =
+        patch.descuentoPorcentaje !== undefined ? Number(patch.descuentoPorcentaje) : current.descuentoPorcentaje;
+      const nextExtra = patch.cargosExtraBrl !== undefined ? Number(patch.cargosExtraBrl) : current.cargosExtraBrl;
       const nextDias = calculateRentalDays(nextStart, nextEnd);
-      const baseAfterDisc = Number(
-        (current.tarifaDiariaBrl * nextDias * (1 - current.descuentoPorcentaje / 100)).toFixed(2)
-      );
+      const nextSubtotal = Number((nextRate * nextDias).toFixed(2));
+      const baseAfterDisc = Number((nextSubtotal * (1 - nextDiscount / 100)).toFixed(2));
       const nextTotal =
-        typeof patch.total === 'number'
-          ? patch.total
+        typeof patch.total === 'number' && !Number.isNaN(patch.total)
+          ? Number(patch.total.toFixed(2))
           : Number((baseAfterDisc + nextExtra).toFixed(2));
 
       const dbUpdate: Record<string, any> = {
+        vehicle_id: nextVehicleId,
+        vehicle_name: nextVehicleName,
+        cliente: patch.cliente !== undefined ? patch.cliente.trim() : current.cliente,
+        ci: patch.ci !== undefined ? patch.ci.trim() : current.ci,
+        celular: patch.celular !== undefined ? patch.celular.trim() : current.celular,
+        direccion: patch.direccion !== undefined ? patch.direccion.trim() : current.direccion || 'Paraguay / Brasil',
         inicio: nextStart,
         fin: nextEnd,
+        hora_inicio: patch.horaInicio ?? current.horaInicio ?? '09:00',
+        hora_fin: patch.horaFin ?? current.horaFin ?? '09:00',
         dias: nextDias,
+        tarifa_diaria_brl: nextRate,
+        descuento_porcentaje: nextDiscount,
+        subtotal_brl: nextSubtotal,
         cargos_extra_brl: nextExtra,
         total: nextTotal,
         pagado: patch.pagado ?? current.pagado,
         deposito_brl: patch.depositoBrl ?? current.depositoBrl,
         deposito_estado: patch.depositoEstado ?? current.depositoEstado,
+        metodo_pago: patch.metodoPago ?? current.metodoPago,
         status: nextStatus,
         km_salida: patch.kmSalida !== undefined ? patch.kmSalida : current.kmSalida,
         km_retorno: patch.kmRetorno !== undefined ? patch.kmRetorno : current.kmRetorno,
@@ -776,7 +1028,7 @@ export const dbStore = {
         combustible_retorno: patch.combustibleRetorno ?? current.combustibleRetorno ?? null,
         checklist_entrega: patch.checklistEntrega ?? current.checklistEntrega ?? {},
         checklist_retorno: patch.checklistRetorno ?? current.checklistRetorno ?? {},
-        notas: patch.notas ?? current.notas ?? null,
+        notas: patch.notas !== undefined ? patch.notas || null : current.notas ?? null,
       };
 
       const { data: updated, error: updErr } = await supabase
@@ -785,14 +1037,24 @@ export const dbStore = {
         .eq('id', id)
         .select('*')
         .single();
-      if (updErr) throw new Error(updErr.message);
+      if (updErr) throw new Error(formatSupabaseError(updErr));
 
-      // Update vehicle odometer if return odometer is recorded
       if (typeof patch.kmRetorno === 'number' && patch.kmRetorno > 0) {
         await supabase
           .from('vehicles')
           .update({ kilometraje_actual: patch.kmRetorno, updated_at: new Date().toISOString() })
-          .eq('id', current.vehicleId);
+          .eq('id', nextVehicleId);
+      }
+
+      if (patch.status === 'Completada' || patch.status === 'Cancelada' || patch.status === 'En Curso') {
+        const statusOverrideMap = await this.getStatusOverrideMap().catch(
+          () => ({} as Record<string, StatusOverrideEntry>)
+        );
+        const curOv = statusOverrideMap[nextVehicleId];
+        if (!curOv || curOv.estado !== 'En Taller') {
+          statusOverrideMap[nextVehicleId] = { mode: 'auto' };
+          await this.setSetting('vehicle_status_overrides', statusOverrideMap).catch(() => undefined);
+        }
       }
       return mapReservationFromDb(updated);
     }
@@ -801,9 +1063,16 @@ export const dbStore = {
     const idx = local.reservations.findIndex((r) => r.id === id);
     if (idx === -1) throw new Error('Reserva no encontrada.');
     const current = local.reservations[idx];
+    const nextVehicleId = patch.vehicleId || current.vehicleId;
+    const targetVeh = local.fleet.find((v) => v.id === nextVehicleId);
+    if (!targetVeh) throw new Error('Vehículo destino no encontrado.');
+
     const nextStart = patch.inicio || current.inicio;
     const nextEnd = patch.fin || current.fin;
     const nextStatus = patch.status || current.status;
+    if (!isValidYmd(nextStart) || !isValidYmd(nextEnd)) {
+      throw new Error('Formato de fecha inválido. Use YYYY-MM-DD.');
+    }
     if (nextStart > nextEnd) {
       throw new Error('La fecha de devolución debe ser igual o posterior a la de retiro.');
     }
@@ -812,7 +1081,7 @@ export const dbStore = {
       const conflict = local.reservations.find(
         (r) =>
           r.id !== id &&
-          r.vehicleId === current.vehicleId &&
+          r.vehicleId === nextVehicleId &&
           r.status !== 'Cancelada' &&
           datesOverlap(nextStart, nextEnd, r.inicio, r.fin)
       );
@@ -824,22 +1093,33 @@ export const dbStore = {
       }
     }
 
-    const nextExtra = patch.cargosExtraBrl ?? current.cargosExtraBrl;
+    const nextRate = patch.tarifaDiariaBrl !== undefined ? Number(patch.tarifaDiariaBrl) : current.tarifaDiariaBrl;
+    const nextDiscount =
+      patch.descuentoPorcentaje !== undefined ? Number(patch.descuentoPorcentaje) : current.descuentoPorcentaje;
+    const nextExtra = patch.cargosExtraBrl !== undefined ? Number(patch.cargosExtraBrl) : current.cargosExtraBrl;
     const nextDias = calculateRentalDays(nextStart, nextEnd);
-    const baseAfterDisc = Number(
-      (current.tarifaDiariaBrl * nextDias * (1 - current.descuentoPorcentaje / 100)).toFixed(2)
-    );
+    const nextSubtotal = Number((nextRate * nextDias).toFixed(2));
+    const baseAfterDisc = Number((nextSubtotal * (1 - nextDiscount / 100)).toFixed(2));
     const nextTotal =
-      typeof patch.total === 'number'
-        ? patch.total
+      typeof patch.total === 'number' && !Number.isNaN(patch.total)
+        ? Number(patch.total.toFixed(2))
         : Number((baseAfterDisc + nextExtra).toFixed(2));
 
     const updated: Reservation = {
       ...current,
       ...patch,
+      vehicleId: nextVehicleId,
+      auto: targetVeh.nombre,
+      cliente: patch.cliente !== undefined ? patch.cliente.trim() : current.cliente,
+      ci: patch.ci !== undefined ? patch.ci.trim() : current.ci,
+      celular: patch.celular !== undefined ? patch.celular.trim() : current.celular,
+      direccion: patch.direccion !== undefined ? patch.direccion.trim() : current.direccion,
       inicio: nextStart,
       fin: nextEnd,
       dias: nextDias,
+      tarifaDiariaBrl: nextRate,
+      descuentoPorcentaje: nextDiscount,
+      subtotalBrl: nextSubtotal,
       cargosExtraBrl: nextExtra,
       total: nextTotal,
     };
@@ -847,8 +1127,20 @@ export const dbStore = {
 
     if (typeof patch.kmRetorno === 'number' && patch.kmRetorno > 0) {
       local.fleet = local.fleet.map((v) =>
-        v.id === current.vehicleId ? { ...v, kilometrajeActual: Math.max(v.kilometrajeActual, patch.kmRetorno!) } : v
+        v.id === nextVehicleId ? { ...v, kilometrajeActual: Math.max(v.kilometrajeActual, patch.kmRetorno!) } : v
       );
+    }
+
+    if (patch.status === 'Completada' || patch.status === 'Cancelada' || patch.status === 'En Curso') {
+      const overrides =
+        local.settings['vehicle_status_overrides'] &&
+        typeof local.settings['vehicle_status_overrides'] === 'object'
+          ? { ...(local.settings['vehicle_status_overrides'] as Record<string, StatusOverrideEntry>) }
+          : {};
+      if (!overrides[nextVehicleId] || overrides[nextVehicleId].estado !== 'En Taller') {
+        overrides[nextVehicleId] = { mode: 'auto' };
+        local.settings['vehicle_status_overrides'] = overrides;
+      }
     }
 
     await writeLocalDb(local);
@@ -868,23 +1160,286 @@ export const dbStore = {
   },
 
   async upsertVehicle(vehicle: Vehicle): Promise<Vehicle> {
+    const cleanInterior = sanitizeImageRef(vehicle.interiorImg);
+    const cleanRear = sanitizeImageRef(vehicle.rearImg);
+    const cleanTrunk = sanitizeImageRef(vehicle.trunkImg);
+    const requestedEstado: VehicleStatus =
+      vehicle.estado === 'En Taller'
+        ? 'En Taller'
+        : vehicle.estado === 'Alquilado'
+        ? 'Alquilado'
+        : 'Disponible';
+    const requestedMode: VehicleStatusMode =
+      vehicle.statusMode === 'manual' || requestedEstado === 'Alquilado' ? 'manual' : 'auto';
+
+    const normalized: Vehicle = {
+      ...vehicle,
+      id: String(vehicle.id || crypto.randomUUID()),
+      nombre: String(vehicle.nombre || '').trim(),
+      placa: String(vehicle.placa || '').trim().toUpperCase(),
+      color: String(vehicle.color || 'Blanco').trim(),
+      precio: Number(vehicle.precio || 0),
+      estado: requestedEstado,
+      statusMode: requestedMode,
+      img: sanitizeImageRef(vehicle.img) || '/vehicles/tucson.png',
+      interiorImg: cleanInterior,
+      rearImg: cleanRear,
+      trunkImg: cleanTrunk,
+      transmision: String(vehicle.transmision || 'Automática').trim(),
+      pasajeros: Math.max(2, Math.min(15, Number(vehicle.pasajeros || 5))),
+      consumo: String(vehicle.consumo || 'Ciudad: 10 km/l | Ruta: 14 km/l').trim(),
+      motor: String(vehicle.motor || '2.0L').trim(),
+      combustible: String(vehicle.combustible || 'Nafta').trim(),
+      traccion: String(vehicle.traccion || '4x2 Delantera').trim(),
+      potencia: vehicle.potencia?.trim() || undefined,
+      tanque: vehicle.tanque?.trim() || undefined,
+      maletero: vehicle.maletero?.trim() || undefined,
+      dimensiones: vehicle.dimensiones?.trim() || undefined,
+      seguridad: Array.isArray(vehicle.seguridad)
+        ? vehicle.seguridad.map((s) => String(s).trim()).filter(Boolean)
+        : [],
+      kilometrajeActual: Math.max(0, Number(vehicle.kilometrajeActual || 0)),
+      proximoServiceKm: Math.max(0, Number(vehicle.proximoServiceKm || 0)),
+      proximoMantenimiento: vehicle.proximoMantenimiento || undefined,
+      vencimientoSeguro: vehicle.vencimientoSeguro || undefined,
+      vencimientoHabilitacion: vehicle.vencimientoHabilitacion || undefined,
+      vencimientoCartaVerde: vehicle.vencimientoCartaVerde || undefined,
+      vencimientoCuota: vehicle.vencimientoCuota || undefined,
+      notasMecanicas: vehicle.notasMecanicas?.trim() || undefined,
+    };
+
+    if (!normalized.nombre || !normalized.placa || normalized.precio <= 0) {
+      throw new Error('Nombre, placa y tarifa diaria mayor a 0 son obligatorios.');
+    }
+
     const supabase = getSupabaseClient();
     if (supabase) {
       const { data, error } = await supabase
         .from('vehicles')
-        .upsert(mapVehicleToDb(vehicle), { onConflict: 'id' })
+        .upsert(mapVehicleToDb(normalized), { onConflict: 'id' })
         .select('*')
         .single();
-      if (error) throw new Error(error.message);
-      return mapVehicleFromDb(data);
+      if (error) throw new Error(formatSupabaseError(error));
+
+      const [photoMap, galleryMap, statusMap, resRows] = await Promise.all([
+        this.getInteriorPhotoMap().catch(() => ({} as Record<string, string>)),
+        this.getCabinGalleryMap().catch(() => ({} as Record<string, CabinGalleryEntry>)),
+        this.getStatusOverrideMap().catch(() => ({} as Record<string, StatusOverrideEntry>)),
+        supabase
+          .from('reservations')
+          .select('vehicle_id, vehicle_name, inicio, fin, status')
+          .eq('vehicle_id', normalized.id)
+          .neq('status', 'Cancelada'),
+      ]);
+
+      if (cleanInterior) photoMap[normalized.id] = cleanInterior;
+      else delete photoMap[normalized.id];
+
+      if (cleanRear || cleanTrunk) {
+        galleryMap[normalized.id] = {
+          ...(cleanRear ? { rearImg: cleanRear } : {}),
+          ...(cleanTrunk ? { trunkImg: cleanTrunk } : {}),
+        };
+      } else {
+        delete galleryMap[normalized.id];
+      }
+
+      if (requestedMode === 'manual') {
+        statusMap[normalized.id] = { mode: 'manual', estado: requestedEstado };
+      } else {
+        statusMap[normalized.id] = { mode: 'auto' };
+      }
+
+      await Promise.all([
+        this.setSetting('vehicle_interior_photos', photoMap).catch(() => undefined),
+        this.setSetting('vehicle_cabin_gallery', galleryMap).catch(() => undefined),
+        this.setSetting('vehicle_status_overrides', statusMap).catch(() => undefined),
+      ]);
+
+      const mappedRes = (resRows.data || []).map((r: any) => ({
+        vehicleId: String(r.vehicle_id),
+        auto: r.vehicle_name,
+        inicio: r.inicio,
+        fin: r.fin,
+        status: r.status,
+      }));
+      return mapVehicleFromDb(data, photoMap, galleryMap, mappedRes, statusMap);
     }
+
     const local = await readLocalDb();
-    const exists = local.fleet.some((v) => v.id === vehicle.id);
+    const dupPlate = local.fleet.find(
+      (v) => v.placa.trim().toUpperCase() === normalized.placa && v.id !== normalized.id
+    );
+    if (dupPlate) {
+      throw new Error('Ya existe un vehículo registrado con esa placa.');
+    }
+    const photoMap =
+      local.settings['vehicle_interior_photos'] && typeof local.settings['vehicle_interior_photos'] === 'object'
+        ? { ...(local.settings['vehicle_interior_photos'] as Record<string, string>) }
+        : {};
+    if (cleanInterior) photoMap[normalized.id] = cleanInterior;
+    else delete photoMap[normalized.id];
+    local.settings['vehicle_interior_photos'] = photoMap;
+
+    const galleryMap =
+      local.settings['vehicle_cabin_gallery'] && typeof local.settings['vehicle_cabin_gallery'] === 'object'
+        ? { ...(local.settings['vehicle_cabin_gallery'] as Record<string, CabinGalleryEntry>) }
+        : {};
+    if (cleanRear || cleanTrunk) {
+      galleryMap[normalized.id] = {
+        ...(cleanRear ? { rearImg: cleanRear } : {}),
+        ...(cleanTrunk ? { trunkImg: cleanTrunk } : {}),
+      };
+    } else {
+      delete galleryMap[normalized.id];
+    }
+    local.settings['vehicle_cabin_gallery'] = galleryMap;
+
+    const statusMap =
+      local.settings['vehicle_status_overrides'] && typeof local.settings['vehicle_status_overrides'] === 'object'
+        ? { ...(local.settings['vehicle_status_overrides'] as Record<string, StatusOverrideEntry>) }
+        : {};
+    statusMap[normalized.id] =
+      requestedMode === 'manual' ? { mode: 'manual', estado: requestedEstado } : { mode: 'auto' };
+    local.settings['vehicle_status_overrides'] = statusMap;
+
+    const storedVehicle: Vehicle = {
+      ...normalized,
+      estado: requestedEstado === 'En Taller' ? 'En Taller' : 'Disponible',
+    };
+    const exists = local.fleet.some((v) => v.id === normalized.id);
     local.fleet = exists
-      ? local.fleet.map((v) => (v.id === vehicle.id ? vehicle : v))
-      : [...local.fleet, vehicle];
+      ? local.fleet.map((v) => (v.id === normalized.id ? storedVehicle : v))
+      : [...local.fleet, storedVehicle];
     await writeLocalDb(local);
-    return vehicle;
+
+    const resolved = resolveEffectiveVehicleStatus(
+      normalized.id,
+      normalized.nombre,
+      storedVehicle.estado,
+      local.reservations,
+      statusMap,
+      getTodayParaguayYmd()
+    );
+    return { ...normalized, estado: resolved.estado, statusMode: resolved.statusMode };
+  },
+
+  async setVehicleStatus(
+    id: string,
+    estado: VehicleStatus,
+    mode: VehicleStatusMode = 'manual'
+  ): Promise<Vehicle> {
+    const cleanEstado: VehicleStatus =
+      estado === 'En Taller' ? 'En Taller' : estado === 'Alquilado' ? 'Alquilado' : 'Disponible';
+    const cleanMode: VehicleStatusMode = mode === 'auto' ? 'auto' : 'manual';
+    const sqlEstado = cleanMode === 'manual' && cleanEstado === 'En Taller' ? 'En Taller' : 'Disponible';
+    const todayYmd = getTodayParaguayYmd();
+
+    const supabase = getSupabaseClient();
+    if (supabase) {
+      const { data: updatedRow, error } = await supabase
+        .from('vehicles')
+        .update({ estado: sqlEstado, updated_at: new Date().toISOString() })
+        .eq('id', id)
+        .select('*')
+        .maybeSingle();
+      if (error) throw new Error(formatSupabaseError(error));
+      if (!updatedRow) throw new Error('Vehículo no encontrado.');
+
+      const [photoMap, galleryMap, statusMap, resRows] = await Promise.all([
+        this.getInteriorPhotoMap().catch(() => ({} as Record<string, string>)),
+        this.getCabinGalleryMap().catch(() => ({} as Record<string, CabinGalleryEntry>)),
+        this.getStatusOverrideMap().catch(() => ({} as Record<string, StatusOverrideEntry>)),
+        supabase
+          .from('reservations')
+          .select('vehicle_id, vehicle_name, inicio, fin, status')
+          .eq('vehicle_id', id)
+          .neq('status', 'Cancelada'),
+      ]);
+
+      statusMap[id] =
+        cleanMode === 'auto' ? { mode: 'auto' } : { mode: 'manual', estado: cleanEstado };
+      await this.setSetting('vehicle_status_overrides', statusMap);
+
+      const mappedRes = (resRows.data || []).map((r: any) => ({
+        vehicleId: String(r.vehicle_id),
+        auto: r.vehicle_name,
+        inicio: r.inicio,
+        fin: r.fin,
+        status: r.status,
+      }));
+      return mapVehicleFromDb(updatedRow, photoMap, galleryMap, mappedRes, statusMap, todayYmd);
+    }
+
+    const local = await readLocalDb();
+    const target = local.fleet.find((v) => v.id === id);
+    if (!target) throw new Error('Vehículo no encontrado.');
+
+    local.fleet = local.fleet.map((v) => (v.id === id ? { ...v, estado: sqlEstado } : v));
+    const statusMap =
+      local.settings['vehicle_status_overrides'] && typeof local.settings['vehicle_status_overrides'] === 'object'
+        ? { ...(local.settings['vehicle_status_overrides'] as Record<string, StatusOverrideEntry>) }
+        : {};
+    statusMap[id] = cleanMode === 'auto' ? { mode: 'auto' } : { mode: 'manual', estado: cleanEstado };
+    local.settings['vehicle_status_overrides'] = statusMap;
+    await writeLocalDb(local);
+
+    const resolved = resolveEffectiveVehicleStatus(
+      id,
+      target.nombre,
+      sqlEstado,
+      local.reservations,
+      statusMap,
+      todayYmd
+    );
+    return {
+      ...target,
+      estado: resolved.estado,
+      statusMode: resolved.statusMode,
+    };
+  },
+
+  async deleteVehicle(id: string): Promise<void> {
+    const supabase = getSupabaseClient();
+    if (supabase) {
+      const { data: linkedRes, error: resErr } = await supabase
+        .from('reservations')
+        .select('id')
+        .eq('vehicle_id', id)
+        .limit(1);
+      if (resErr) throw new Error(formatSupabaseError(resErr));
+      if (linkedRes && linkedRes.length > 0) {
+        throw new Error(
+          'Esta unidad tiene reservas registradas y no puede eliminarse; puedes cambiar su estado a "En Taller".'
+        );
+      }
+      const { error } = await supabase.from('vehicles').delete().eq('id', id);
+      if (error) throw new Error(formatSupabaseError(error));
+      const [photoMap, galleryMap, statusMap] = await Promise.all([
+        this.getInteriorPhotoMap().catch(() => ({} as Record<string, string>)),
+        this.getCabinGalleryMap().catch(() => ({} as Record<string, CabinGalleryEntry>)),
+        this.getStatusOverrideMap().catch(() => ({} as Record<string, StatusOverrideEntry>)),
+      ]);
+      delete photoMap[id];
+      delete galleryMap[id];
+      delete statusMap[id];
+      await Promise.all([
+        this.setSetting('vehicle_interior_photos', photoMap).catch(() => undefined),
+        this.setSetting('vehicle_cabin_gallery', galleryMap).catch(() => undefined),
+        this.setSetting('vehicle_status_overrides', statusMap).catch(() => undefined),
+      ]);
+      return;
+    }
+
+    const local = await readLocalDb();
+    const hasRes = local.reservations.some((r) => r.vehicleId === id);
+    if (hasRes) {
+      throw new Error(
+        'Esta unidad tiene reservas registradas y no puede eliminarse; puedes cambiar su estado a "En Taller".'
+      );
+    }
+    local.fleet = local.fleet.filter((v) => v.id !== id);
+    await writeLocalDb(local);
   },
 
   async createOrUpdateFixedClient(
@@ -1002,6 +1557,51 @@ export const dbStore = {
     return expense;
   },
 
+  async updateExpense(id: string, patch: Partial<Expense>): Promise<Expense> {
+    const supabase = getSupabaseClient();
+    if (supabase) {
+      const { data: existing, error: getErr } = await supabase
+        .from('expenses')
+        .select('*')
+        .eq('id', id)
+        .maybeSingle();
+      if (getErr) throw new Error(getErr.message);
+      if (!existing) throw new Error('Gasto no encontrado.');
+      const current = mapExpenseFromDb(existing);
+
+      const { data, error } = await supabase
+        .from('expenses')
+        .update({
+          vehicle_id: patch.vehicleId !== undefined ? patch.vehicleId || null : current.vehicleId,
+          vehicle_name:
+            patch.vehicleName !== undefined ? patch.vehicleName || 'General Flota' : current.vehicleName,
+          descripcion: patch.descripcion !== undefined ? patch.descripcion.trim() : current.descripcion,
+          monto: patch.monto !== undefined ? Math.max(0, Number(patch.monto)) : current.monto,
+          moneda: patch.moneda ?? current.moneda,
+          categoria: patch.categoria ?? current.categoria,
+          fecha: patch.fecha && isValidYmd(patch.fecha) ? patch.fecha : current.fecha,
+        })
+        .eq('id', id)
+        .select('*')
+        .single();
+      if (error) throw new Error(formatSupabaseError(error));
+      return mapExpenseFromDb(data);
+    }
+
+    const local = await readLocalDb();
+    const idx = local.expenses.findIndex((e) => e.id === id);
+    if (idx === -1) throw new Error('Gasto no encontrado.');
+    const updated: Expense = {
+      ...local.expenses[idx],
+      ...patch,
+      descripcion: patch.descripcion !== undefined ? patch.descripcion.trim() : local.expenses[idx].descripcion,
+      monto: patch.monto !== undefined ? Math.max(0, Number(patch.monto)) : local.expenses[idx].monto,
+    };
+    local.expenses[idx] = updated;
+    await writeLocalDb(local);
+    return updated;
+  },
+
   async deleteExpense(id: string): Promise<void> {
     const supabase = getSupabaseClient();
     if (supabase) {
@@ -1103,6 +1703,55 @@ export const dbStore = {
 
     await writeLocalDb(local);
     return log;
+  },
+
+  async updateMaintenanceLog(id: string, patch: Partial<MaintenanceLog>): Promise<MaintenanceLog> {
+    const supabase = getSupabaseClient();
+    if (supabase) {
+      const { data: existing, error: getErr } = await supabase
+        .from('maintenance_logs')
+        .select('*')
+        .eq('id', id)
+        .maybeSingle();
+      if (getErr) throw new Error(getErr.message);
+      if (!existing) throw new Error('Registro mecánico no encontrado.');
+      const current = mapMaintenanceFromDb(existing);
+
+      const { data, error } = await supabase
+        .from('maintenance_logs')
+        .update({
+          vehicle_id: patch.vehicleId || current.vehicleId,
+          vehicle_name: patch.vehicleName || current.vehicleName,
+          tipo: patch.tipo || current.tipo,
+          fecha: patch.fecha && isValidYmd(patch.fecha) ? patch.fecha : current.fecha,
+          kilometraje:
+            patch.kilometraje !== undefined ? Math.max(0, Number(patch.kilometraje)) : current.kilometraje,
+          proximo_service_km:
+            patch.proximoServiceKm !== undefined ? patch.proximoServiceKm : current.proximoServiceKm,
+          proxima_fecha: patch.proximaFecha !== undefined ? patch.proximaFecha || null : current.proximaFecha,
+          taller: patch.taller !== undefined ? patch.taller?.trim() || null : current.taller || null,
+          descripcion: patch.descripcion !== undefined ? patch.descripcion.trim() : current.descripcion,
+          costo_brl: patch.costoBrl !== undefined ? Math.max(0, Number(patch.costoBrl)) : current.costoBrl,
+        })
+        .eq('id', id)
+        .select('*')
+        .single();
+      if (error) throw new Error(formatSupabaseError(error));
+      return mapMaintenanceFromDb(data);
+    }
+
+    const local = await readLocalDb();
+    const idx = local.maintenanceLogs.findIndex((m) => m.id === id);
+    if (idx === -1) throw new Error('Registro mecánico no encontrado.');
+    const updated: MaintenanceLog = {
+      ...local.maintenanceLogs[idx],
+      ...patch,
+      descripcion: patch.descripcion !== undefined ? patch.descripcion.trim() : local.maintenanceLogs[idx].descripcion,
+      costoBrl: patch.costoBrl !== undefined ? Math.max(0, Number(patch.costoBrl)) : local.maintenanceLogs[idx].costoBrl,
+    };
+    local.maintenanceLogs[idx] = updated;
+    await writeLocalDb(local);
+    return updated;
   },
 
   async deleteMaintenanceLog(id: string): Promise<void> {

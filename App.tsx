@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Award,
+  Box,
   Car,
   ChevronRight,
   Clock,
@@ -9,17 +10,21 @@ import {
   Fuel,
   Gauge,
   KeyRound,
+  LayoutGrid,
   MapPin,
   Menu,
   MessageCircle,
   PhoneCall,
   ShieldCheck,
+  Users,
   X,
 } from 'lucide-react';
 import { AdminDashboard } from './components/AdminDashboard';
 import { BookingModal } from './components/BookingModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import { Showroom3DModal, ShowroomViewMode } from './components/Showroom3DModal';
+import { SmartVehicleImage } from './components/SmartVehicleImage';
 import { VehicleCard } from './components/VehicleCard';
 import {
   CORPORATE_WA,
@@ -32,6 +37,7 @@ import { apiService } from './services/apiService';
 import { currencyService } from './services/currencyService';
 import { AppData, ExchangeRates, PublicCatalogData, Tab, Vehicle } from './types';
 import { findRangeConflict, getTodayYmd } from './utils/dateUtils';
+import { getLocalLogoFallback } from './utils/vehicleImages';
 
 const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<Tab>(Tab.RESERVATIONS);
@@ -43,10 +49,16 @@ const App: React.FC = () => {
 
   const [rates, setRates] = useState<ExchangeRates>({ PYG: 1450, USD: 0.18 });
 
-  // Date & category filters on public storefront
+  // Date, passenger & category filters on public storefront
   const [filterStart, setFilterStart] = useState('');
   const [filterEnd, setFilterEnd] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<'TODOS' | 'SUV_VAN' | 'COMPACT'>('TODOS');
+  const [passengerFilter, setPassengerFilter] = useState<'TODOS' | '5' | '7'>('TODOS');
+  const [catalogView, setCatalogView] = useState<'LIST' | '3D'>('LIST');
+  const [showroomModal, setShowroomModal] = useState<{
+    vehicleId: string;
+    mode: ShowroomViewMode;
+  } | null>(null);
 
   // Booking modal state
   const [bookingContext, setBookingContext] = useState<{
@@ -91,6 +103,18 @@ const App: React.FC = () => {
   useEffect(() => {
     loadCatalog();
     currencyService.getRatesFromBRL().then(setRates);
+
+    const handleSync = () => {
+      if (document.visibilityState === 'visible') {
+        loadCatalog();
+      }
+    };
+    window.addEventListener('focus', handleSync);
+    document.addEventListener('visibilitychange', handleSync);
+    return () => {
+      window.removeEventListener('focus', handleSync);
+      document.removeEventListener('visibilitychange', handleSync);
+    };
   }, [loadCatalog]);
 
   useEffect(() => {
@@ -139,18 +163,28 @@ const App: React.FC = () => {
     if (!catalog) return [];
     return catalog.fleet.filter((v) => {
       if (categoryFilter === 'SUV_VAN') {
-        const isLarge = v.pasajeros >= 7 || v.nombre.toLowerCase().includes('tucson');
+        const isLarge =
+          v.pasajeros >= 7 ||
+          /tucson|suv|sportage|fortuner|hilux|rav4|voxy|van|pickup/i.test(v.nombre);
         if (!isLarge) return false;
       } else if (categoryFilter === 'COMPACT') {
-        const isCompact = v.pasajeros <= 5 && !v.nombre.toLowerCase().includes('tucson');
+        const isCompact =
+          v.pasajeros <= 5 &&
+          !/tucson|suv|sportage|fortuner|hilux|rav4|voxy|van|pickup/i.test(v.nombre);
         if (!isCompact) return false;
       }
+      if (passengerFilter === '5' && Number(v.pasajeros) !== 5) return false;
+      if (passengerFilter === '7' && Number(v.pasajeros) < 7) return false;
       return true;
     });
-  }, [catalog, categoryFilter]);
+  }, [catalog, categoryFilter, passengerFilter]);
 
   const operationalCount = useMemo(
     () => (catalog ? catalog.fleet.filter((v) => v.estado === 'Disponible').length : 0),
+    [catalog]
+  );
+  const rentedCount = useMemo(
+    () => (catalog ? catalog.fleet.filter((v) => v.estado === 'Alquilado').length : 0),
     [catalog]
   );
 
@@ -309,10 +343,11 @@ const App: React.FC = () => {
                 </div>
 
                 <div className="lg:col-span-6 flex items-center justify-center">
-                  <img
+                  <SmartVehicleImage
                     src="https://i.ibb.co/rGJHxvbm/Tucson-sin-fondo.png"
                     alt="Hyundai Tucson JM Alquiler"
-                    referrerPolicy="no-referrer"
+                    vehicleId="1"
+                    vehicleName="Hyundai Tucson 2012"
                     className="w-full max-w-xl object-contain drop-shadow-[0_28px_36px_rgba(0,0,0,0.45)]"
                   />
                 </div>
@@ -331,7 +366,8 @@ const App: React.FC = () => {
                 <div>
                   <p className="text-neutral-500 mb-0.5">Disponibilidad de flota</p>
                   <p className="font-semibold text-sm text-[#181214] tabular-nums">
-                    {operationalCount} de {catalog?.fleet.length || 4} unidades operativas
+                    {operationalCount} de {catalog?.fleet.length || 4} disponibles hoy
+                    {rentedCount > 0 ? ` · ${rentedCount} alquilada(s)` : ''}
                   </p>
                 </div>
                 <div>
@@ -361,7 +397,7 @@ const App: React.FC = () => {
                   </p>
                 </div>
 
-                {/* Date & Category Filter Bar */}
+                {/* Date, Passenger & Category Filter Bar */}
                 <div className="flex flex-wrap items-end gap-3">
                   <div>
                     <label className="block text-[11px] font-medium text-neutral-500 mb-1">
@@ -404,16 +440,46 @@ const App: React.FC = () => {
                     </button>
                   )}
 
+                  {/* Quick Passenger Filter (5 plazas / 7 plazas) */}
+                  <div
+                    className="flex items-center gap-1 p-1 bg-[#F6F3EE] rounded-xl border border-[#E5DDD8]"
+                    role="group"
+                    aria-label="Filtrar por pasajeros"
+                  >
+                    <span className="pl-2 pr-1 text-[11px] text-neutral-500 flex items-center gap-1">
+                      <Users size={13} className="text-[#600010]" />
+                    </span>
+                    {[
+                      { id: 'TODOS', label: 'Todas' },
+                      { id: '5', label: '5 plazas' },
+                      { id: '7', label: '7 plazas' },
+                    ].map((pax) => (
+                      <button
+                        key={pax.id}
+                        type="button"
+                        onClick={() => setPassengerFilter(pax.id as 'TODOS' | '5' | '7')}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all duration-200 whitespace-nowrap ${
+                          passengerFilter === pax.id
+                            ? 'bg-[#D4AF37] text-[#181214] shadow-sm'
+                            : 'text-neutral-600 hover:text-neutral-900'
+                        }`}
+                      >
+                        {pax.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Category Filter */}
                   <div className="flex items-center gap-1 p-1 bg-[#F6F3EE] rounded-xl border border-[#E5DDD8]">
                     {[
                       { id: 'TODOS', label: 'Todas' },
-                      { id: 'SUV_VAN', label: 'SUV y 7 Pax' },
+                      { id: 'SUV_VAN', label: 'SUV y Van' },
                       { id: 'COMPACT', label: 'Compactos' },
                     ].map((cat) => (
                       <button
                         key={cat.id}
                         type="button"
-                        onClick={() => setCategoryFilter(cat.id as any)}
+                        onClick={() => setCategoryFilter(cat.id as 'TODOS' | 'SUV_VAN' | 'COMPACT')}
                         className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
                           categoryFilter === cat.id
                             ? 'bg-[#600010] text-white'
@@ -423,6 +489,32 @@ const App: React.FC = () => {
                         {cat.label}
                       </button>
                     ))}
+                  </div>
+
+                  {/* Dealership 3D / List Switcher */}
+                  <div className="flex items-center gap-1 p-1 bg-[#181214] rounded-xl border border-[#2d2124]">
+                    <button
+                      type="button"
+                      onClick={() => setCatalogView('LIST')}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                        catalogView === 'LIST'
+                          ? 'bg-white text-[#181214]'
+                          : 'text-white/75 hover:text-white'
+                      }`}
+                    >
+                      <LayoutGrid size={13} /> Catálogo
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCatalogView('3D')}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                        catalogView === '3D'
+                          ? 'bg-[#D4AF37] text-[#181214]'
+                          : 'text-[#D4AF37] hover:bg-white/10'
+                      }`}
+                    >
+                      <Box size={13} /> Showroom 3D 360°
+                    </button>
                   </div>
                 </div>
               </div>
@@ -441,6 +533,39 @@ const App: React.FC = () => {
                   >
                     Reintentar
                   </button>
+                </div>
+              ) : filteredFleet.length === 0 ? (
+                <div className="p-10 rounded-2xl bg-[#FAF8F6] border border-[#E5DDD8] text-center space-y-3">
+                  <p className="text-base font-semibold text-[#181214]">
+                    No hay unidades que coincidan con el filtro actual.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCategoryFilter('TODOS');
+                      setPassengerFilter('TODOS');
+                    }}
+                    className="px-4 py-2 rounded-xl bg-[#600010] text-white text-xs font-semibold hover:bg-[#42000B]"
+                  >
+                    Mostrar toda la flota
+                  </button>
+                </div>
+              ) : catalogView === '3D' ? (
+                <div className="space-y-4 animate-fadeIn">
+                  <Showroom3DModal
+                    embedded
+                    vehicles={filteredFleet}
+                    initialVehicleId={filteredFleet[0]?.id}
+                    initialMode="exterior"
+                    rates={rates}
+                    onSelectVehicleForBooking={(selectedVehicle) =>
+                      setBookingContext({
+                        vehicle: selectedVehicle,
+                        start: filterStart || undefined,
+                        end: filterEnd || undefined,
+                      })
+                    }
+                  />
                 </div>
               ) : (
                 <div className="space-y-10">
@@ -461,6 +586,9 @@ const App: React.FC = () => {
                         occupiedRanges={vehicleRanges}
                         filterStart={filterStart}
                         filterEnd={filterEnd}
+                        onOpen3D={(selectedVehicle, mode) =>
+                          setShowroomModal({ vehicleId: selectedVehicle.id, mode })
+                        }
                         onSelect={(selectedVehicle, start, end) =>
                           setBookingContext({
                             vehicle: selectedVehicle,
@@ -596,11 +724,11 @@ const App: React.FC = () => {
               </div>
 
               <div className="bg-[#F6F3EE] border border-[#E5DDD8] rounded-2xl p-10 flex flex-col items-center justify-center text-center space-y-6">
-                <img
+                <SmartVehicleImage
                   src="https://i.ibb.co/PzsvxYrM/JM-Asociados-Logotipo-02.png"
                   alt="JM Asociados"
-                  referrerPolicy="no-referrer"
-                  className="w-48 h-48 object-contain"
+                  fallbackSrc={getLocalLogoFallback()}
+                  className="w-48 h-48 object-contain rounded-2xl"
                 />
                 <div className="space-y-1">
                   <p className="text-lg font-bold luxury-title text-[#181214]">
@@ -744,6 +872,25 @@ const App: React.FC = () => {
           </div>
         </div>
       </footer>
+
+      {/* 3D & 360° DEALERSHIP MODAL */}
+      {showroomModal && catalog && (
+        <Showroom3DModal
+          vehicles={catalog.fleet}
+          initialVehicleId={showroomModal.vehicleId}
+          initialMode={showroomModal.mode}
+          rates={rates}
+          onClose={() => setShowroomModal(null)}
+          onSelectVehicleForBooking={(selectedVehicle) => {
+            setShowroomModal(null);
+            setBookingContext({
+              vehicle: selectedVehicle,
+              start: filterStart || undefined,
+              end: filterEnd || undefined,
+            });
+          }}
+        />
+      )}
 
       {/* BOOKING MODAL */}
       {bookingContext && catalog && (

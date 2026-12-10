@@ -8,6 +8,7 @@ import {
   Clock,
   Copy,
   CreditCard,
+  FileDown,
   Landmark,
   Lock,
   MapPin,
@@ -38,6 +39,12 @@ import {
   isDateOccupied,
   parseLocalYmd,
 } from '../utils/dateUtils';
+import { downloadRentalContractPdf } from '../utils/contractPdf';
+import {
+  buildAgencyBookingWhatsAppUrl,
+  buildClientConfirmationWhatsAppUrl,
+} from '../utils/whatsappUtils';
+import { SmartVehicleImage } from './SmartVehicleImage';
 
 interface BookingModalProps {
   vehicle: Vehicle;
@@ -543,21 +550,24 @@ export const BookingModal: React.FC<BookingModalProps> = ({
     }
   };
 
-  const whatsappUrl = useMemo(() => {
+  const agencyWhatsappUrl = useMemo(() => {
     if (!createdReservation) return '#';
-    const message = [
-      '*SOLICITUD DE RESERVA — JM ALQUILER*',
-      `ID: #${createdReservation.id.slice(0, 8).toUpperCase()}`,
-      `Vehículo: ${vehicle.nombre} (${vehicle.placa})`,
-      `Retiro: ${formatDisplayDate(createdReservation.inicio)} · ${formData.horaInicio} hs`,
-      `Devolución: ${formatDisplayDate(createdReservation.fin)} · ${formData.horaFin} hs`,
-      `Días: ${createdReservation.dias}`,
-      `Total: R$ ${createdReservation.total.toFixed(2)}`,
-      `Método: ${createdReservation.metodoPago}`,
-      `Cliente: ${createdReservation.cliente} (${createdReservation.ci})`,
-    ].join('\n');
-    return `https://wa.me/${CORPORATE_WA}?text=${encodeURIComponent(message)}`;
+    return buildAgencyBookingWhatsAppUrl({
+      reservation: createdReservation,
+      vehicle,
+      horaInicio: formData.horaInicio,
+      horaFin: formData.horaFin,
+    });
   }, [createdReservation, vehicle, formData.horaInicio, formData.horaFin]);
+
+  const clientWhatsappUrl = useMemo(() => {
+    if (!createdReservation) return '#';
+    return buildClientConfirmationWhatsAppUrl({
+      reservation: createdReservation,
+      vehicle,
+      rates,
+    });
+  }, [createdReservation, vehicle, rates]);
 
   const paymentMethods = [
     { id: 'PIX', label: 'PIX Brasil', icon: Smartphone },
@@ -585,10 +595,11 @@ export const BookingModal: React.FC<BookingModalProps> = ({
             </div>
 
             <div className="flex items-center justify-center py-4">
-              <img
+              <SmartVehicleImage
                 src={vehicle.img}
                 alt={vehicle.nombre}
-                referrerPolicy="no-referrer"
+                vehicleId={vehicle.id}
+                vehicleName={vehicle.nombre}
                 className="w-full max-h-48 object-contain drop-shadow-lg"
               />
             </div>
@@ -1123,22 +1134,47 @@ export const BookingModal: React.FC<BookingModalProps> = ({
                   </div>
                 </div>
 
-                <div className="flex flex-col sm:flex-row gap-3 pt-2">
-                  <a
-                    href={whatsappUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="flex-1 py-3 px-4 rounded-xl bg-emerald-700 text-white text-sm font-semibold flex items-center justify-center gap-2 hover:bg-emerald-800 transition-colors"
-                  >
-                    <MessageCircle size={16} /> Enviar por WhatsApp
-                  </a>
-                  <button
-                    type="button"
-                    onClick={onClose}
-                    className="flex-1 py-3 px-4 rounded-xl border border-[#DFD6D0] text-neutral-800 text-sm font-semibold hover:bg-[#F6F3EE] transition-colors"
-                  >
-                    Volver al catálogo
-                  </button>
+                <div className="space-y-2.5 pt-2">
+                  <div className="flex flex-col sm:flex-row gap-2.5">
+                    <a
+                      href={clientWhatsappUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex-1 py-3 px-4 rounded-xl bg-emerald-700 text-white text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 hover:bg-emerald-800 transition-colors"
+                    >
+                      <MessageCircle size={16} /> Confirmar al Cliente por WhatsApp
+                    </a>
+                    <a
+                      href={agencyWhatsappUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex-1 py-3 px-4 rounded-xl bg-[#600010] text-white text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 hover:bg-[#42000B] transition-colors"
+                    >
+                      <MessageCircle size={16} /> Enviar a Sede JM Alquiler
+                    </a>
+                  </div>
+                  <div className="flex flex-col sm:flex-row gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        downloadRentalContractPdf({
+                          reservation: createdReservation,
+                          vehicle,
+                          rates,
+                        })
+                      }
+                      className="flex-1 py-2.5 px-4 rounded-xl bg-[#FAF8F6] border border-[#D4AF37] text-[#181214] text-xs font-semibold flex items-center justify-center gap-2 hover:bg-[#F6F3EE] transition-colors"
+                    >
+                      <FileDown size={15} className="text-[#600010]" /> Descargar Contrato PDF
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onClose}
+                      className="flex-1 py-2.5 px-4 rounded-xl border border-[#DFD6D0] text-neutral-800 text-xs font-semibold hover:bg-[#F6F3EE] transition-colors"
+                    >
+                      Volver al catálogo
+                    </button>
+                  </div>
                 </div>
               </div>
             )}

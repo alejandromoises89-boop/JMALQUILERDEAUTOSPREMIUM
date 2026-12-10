@@ -53,7 +53,8 @@ export default defineConfig({
         ],
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+        maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
+        globPatterns: ['**/*.{js,css,html,ico,png,jpg,svg,woff,woff2}'],
         navigateFallback: 'index.html',
         navigateFallbackDenylist: [/\/api\//],
         runtimeCaching: [
@@ -124,4 +125,16 @@ export default defineConfig({
       },
     }),
   ],
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          three: ['three'],
+          recharts: ['recharts'],
+          jspdf: ['jspdf'],
+          xlsx: ['xlsx'],
+        },
+      },
+    },
+  },
 });

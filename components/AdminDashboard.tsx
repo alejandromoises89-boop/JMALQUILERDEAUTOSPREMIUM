@@ -11,15 +11,18 @@ import {
   CalendarPlus,
   Car,
   CheckCircle2,
-  ClipboardCheck,
   Coins,
   Edit3,
   FileDown,
   FileSearch,
+  FileSpreadsheet,
   History,
+  KeyRound,
   Landmark,
   LogOut,
+  MessageCircle,
   Plus,
+  RefreshCw,
   Save,
   Search,
   ShieldAlert,
@@ -31,11 +34,13 @@ import {
   X,
 } from 'lucide-react';
 import {
+  Area,
+  Bar,
   CartesianGrid,
   Cell,
+  ComposedChart,
   Legend,
   Line,
-  LineChart,
   Pie,
   PieChart,
   ResponsiveContainer,
@@ -43,9 +48,16 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { SmartVehicleImage } from './SmartVehicleImage';
+import { VehicleEditorModal } from './VehicleEditorModal';
 import { EXCESS_KM_FEE_BRL, EXCESS_KM_LIMIT_PER_DAY, FEE_WASHING_BRL } from '../constants';
 import { apiService } from '../services/apiService';
 import { geminiService } from '../services/geminiService';
+import { downloadAccountingCsv, downloadAccountingExcel } from '../utils/accountingExport';
+import { computeMonthlyFleetMetrics } from '../utils/analyticsUtils';
+import { downloadRentalContractPdf } from '../utils/contractPdf';
+import { getVehicleCabinGallery } from '../utils/vehicleImages';
+import { buildClientConfirmationWhatsAppUrl } from '../utils/whatsappUtils';
 import {
   AppData,
   ClientTier,
@@ -55,9 +67,12 @@ import {
   FixedClient,
   InspectionChecklist,
   MaintenanceType,
+  PaymentMethod,
   Reservation,
   ReservationStatus,
   Vehicle,
+  VehicleStatus,
+  VehicleStatusMode,
 } from '../types';
 import {
   calculateRentalDays,
@@ -175,11 +190,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     notes: '',
   });
 
+  // Analytics Chart Controls
+  const [chartWindowMonths, setChartWindowMonths] = useState<6 | 12>(6);
+
   // Fleet & Preventive Maintenance states
   const [vehicleEdits, setVehicleEdits] = useState<Record<string, Vehicle>>({});
+  const [statusUpdatingId, setStatusUpdatingId] = useState<string | null>(null);
+  const [vehicleModalOpen, setVehicleModalOpen] = useState(false);
+  const [editingVehicleTarget, setEditingVehicleTarget] = useState<Vehicle | null>(null);
+  const [confirmDeleteVehicleId, setConfirmDeleteVehicleId] = useState<string | null>(null);
   const [maintFilterVeh, setMaintFilterVeh] = useState<string>('TODOS');
   const [maintFilterType, setMaintFilterType] = useState<'TODOS' | MaintenanceType>('TODOS');
   const [confirmDeleteMaintId, setConfirmDeleteMaintId] = useState<string | null>(null);
+  const [editingMaintId, setEditingMaintId] = useState<string | null>(null);
   const [maintForm, setMaintForm] = useState({
     vehicleId: data.fleet[0]?.id || '1',
     tipo: 'Preventivo' as MaintenanceType,
@@ -197,6 +220,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [expFilterCat, setExpFilterCat] = useState<'TODAS' | ExpenseCategory>('TODAS');
   const [expFilterVeh, setExpFilterVeh] = useState<string>('TODOS');
   const [confirmDeleteExpId, setConfirmDeleteExpId] = useState<string | null>(null);
+  const [editingExpenseId, setEditingExpenseId] = useState<string | null>(null);
   const [newExpense, setNewExpense] = useState({
     vehicleId: '',
     descripcion: '',
@@ -320,66 +344,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     });
   }, [data.fleet, activeReservations, data.expenses, rates.PYG, vehicleOdometerMap]);
 
-  // Monthly rental contract revenue series for Recharts LineChart
-  const monthlyRevenueData = useMemo(() => {
-    const map: Record<
-      string,
-      { monthKey: string; label: string; ingresos: number; cobrado: number; contratos: number }
-    > = {};
+  // Monthly rental contract revenue & fleet occupancy rate series for Recharts
+  const monthlyMetricsData = useMemo(
+    () => computeMonthlyFleetMetrics(data, rates, chartWindowMonths),
+    [data, rates, chartWindowMonths]
+  );
 
-    const monthShort = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
-    const formatMonthLabel = (ym: string) => {
-      const [y, m] = ym.split('-').map(Number);
-      if (!y || !m) return ym;
-      return `${monthShort[m - 1]} ${String(y).slice(-2)}`;
-    };
-
-    activeReservations.forEach((r) => {
-      const key = r.inicio.slice(0, 7);
-      if (!/^\d{4}-\d{2}$/.test(key)) return;
-      if (!map[key]) {
-        map[key] = {
-          monthKey: key,
-          label: formatMonthLabel(key),
-          ingresos: 0,
-          cobrado: 0,
-          contratos: 0,
-        };
-      }
-      map[key].ingresos += Number(r.total || 0);
-      map[key].cobrado += Number(r.pagado || 0);
-      map[key].contratos += 1;
-    });
-
-    // Ensure at least a 6-month continuous window ending on the latest active month or current month
-    const now = new Date();
-    const currentYm = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-    const allKeys = Object.keys(map).sort();
-    const maxYm = allKeys.length > 0 && allKeys[allKeys.length - 1] > currentYm ? allKeys[allKeys.length - 1] : currentYm;
-    const [maxY, maxM] = maxYm.split('-').map(Number);
-
-    for (let i = 5; i >= 0; i--) {
-      const d = new Date(Date.UTC(maxY, maxM - 1 - i, 1));
-      const ym = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
-      if (!map[ym]) {
-        map[ym] = {
-          monthKey: ym,
-          label: formatMonthLabel(ym),
-          ingresos: 0,
-          cobrado: 0,
-          contratos: 0,
-        };
-      }
-    }
-
-    return Object.values(map)
-      .sort((a, b) => a.monthKey.localeCompare(b.monthKey))
-      .map((item) => ({
-        ...item,
-        ingresos: Math.round(item.ingresos),
-        cobrado: Math.round(item.cobrado),
-      }));
-  }, [activeReservations]);
+  const avgFleetOccupancyPct = useMemo(() => {
+    if (monthlyMetricsData.length === 0) return 0;
+    const sum = monthlyMetricsData.reduce((acc, m) => acc + m.ocupacionPct, 0);
+    return Number((sum / monthlyMetricsData.length).toFixed(1));
+  }, [monthlyMetricsData]);
 
   const filteredMaintenanceLogs = useMemo(() => {
     return data.maintenanceLogs.filter((log) => {
@@ -555,6 +530,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleSaveVehicle = async (v: Vehicle) => {
     try {
+      const exists = data.fleet.some((item) => item.id === v.id);
       await apiService.upsertVehicle(v);
       setVehicleEdits((prev) => {
         const next = { ...prev };
@@ -562,9 +538,50 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         return next;
       });
       await onRefresh();
-      notify('success', `Unidad ${v.nombre} actualizada.`);
+      notify('success', exists ? `Unidad ${v.nombre} actualizada.` : `Nueva unidad ${v.nombre} agregada a la flota.`);
     } catch (err: any) {
-      notify('error', err.message || 'Error actualizando unidad.');
+      notify('error', err.message || 'Error guardando unidad.');
+      throw err;
+    }
+  };
+
+  const handleDeleteVehicle = async (v: Vehicle) => {
+    try {
+      await apiService.deleteVehicle(v.id);
+      setConfirmDeleteVehicleId(null);
+      await onRefresh();
+      notify('success', `Unidad ${v.nombre} eliminada de la flota.`);
+    } catch (err: any) {
+      setConfirmDeleteVehicleId(null);
+      notify('error', err.message || 'No se pudo eliminar la unidad.');
+    }
+  };
+
+  const handleQuickStatusChange = async (
+    v: Vehicle,
+    estado: VehicleStatus,
+    mode: VehicleStatusMode
+  ) => {
+    setStatusUpdatingId(v.id);
+    try {
+      await apiService.setVehicleStatus(v.id, estado, mode);
+      setVehicleEdits((prev) => {
+        if (!prev[v.id]) return prev;
+        const next = { ...prev };
+        delete next[v.id];
+        return next;
+      });
+      await onRefresh();
+      notify(
+        'success',
+        mode === 'auto'
+          ? `${v.nombre} actualizado en modo automático según reservas activas.`
+          : `${v.nombre} marcado como "${estado}" con un clic.`
+      );
+    } catch (err: any) {
+      notify('error', err.message || 'No se pudo cambiar el estado del vehículo.');
+    } finally {
+      setStatusUpdatingId(null);
     }
   };
 
@@ -576,22 +593,41 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       return;
     }
     try {
-      await apiService.addMaintenanceLog({
-        vehicleId: vehicle.id,
-        vehicleName: vehicle.nombre,
-        tipo: maintForm.tipo,
-        fecha: maintForm.fecha,
-        kilometraje: Number(maintForm.kilometraje || 0),
-        proximoServiceKm: maintForm.proximoServiceKm ? Number(maintForm.proximoServiceKm) : null,
-        proximaFecha: maintForm.proximaFecha || null,
-        taller: maintForm.taller,
-        descripcion: maintForm.descripcion,
-        costoBrl: Number(maintForm.costoBrl || 0),
-        syncExpense: maintForm.syncExpense,
-      });
-      setMaintForm((prev) => ({ ...prev, descripcion: '', costoBrl: 0, taller: '' }));
-      await onRefresh();
-      notify('success', 'Registro mecánico guardado y odómetro actualizado.');
+      if (editingMaintId) {
+        await apiService.updateMaintenanceLog(editingMaintId, {
+          vehicleId: vehicle.id,
+          vehicleName: vehicle.nombre,
+          tipo: maintForm.tipo,
+          fecha: maintForm.fecha,
+          kilometraje: Number(maintForm.kilometraje || 0),
+          proximoServiceKm: maintForm.proximoServiceKm ? Number(maintForm.proximoServiceKm) : null,
+          proximaFecha: maintForm.proximaFecha || null,
+          taller: maintForm.taller,
+          descripcion: maintForm.descripcion,
+          costoBrl: Number(maintForm.costoBrl || 0),
+        });
+        setEditingMaintId(null);
+        setMaintForm((prev) => ({ ...prev, descripcion: '', costoBrl: 0, taller: '', proximaFecha: '' }));
+        await onRefresh();
+        notify('success', 'Registro mecánico actualizado correctamente.');
+      } else {
+        await apiService.addMaintenanceLog({
+          vehicleId: vehicle.id,
+          vehicleName: vehicle.nombre,
+          tipo: maintForm.tipo,
+          fecha: maintForm.fecha,
+          kilometraje: Number(maintForm.kilometraje || 0),
+          proximoServiceKm: maintForm.proximoServiceKm ? Number(maintForm.proximoServiceKm) : null,
+          proximaFecha: maintForm.proximaFecha || null,
+          taller: maintForm.taller,
+          descripcion: maintForm.descripcion,
+          costoBrl: Number(maintForm.costoBrl || 0),
+          syncExpense: maintForm.syncExpense,
+        });
+        setMaintForm((prev) => ({ ...prev, descripcion: '', costoBrl: 0, taller: '' }));
+        await onRefresh();
+        notify('success', 'Registro mecánico guardado y odómetro actualizado.');
+      }
     } catch (err: any) {
       notify('error', err.message || 'Error guardando registro mecánico.');
     }
@@ -599,26 +635,49 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleAddExpense = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newExpense.descripcion.trim() || !newExpense.monto) {
-      notify('error', 'Ingresa descripción y monto del gasto.');
+    if (!newExpense.descripcion.trim() || newExpense.monto < 0) {
+      notify('error', 'Ingresa descripción y monto válido del gasto.');
       return;
     }
     const veh = data.fleet.find((v) => v.id === newExpense.vehicleId);
     try {
-      await apiService.addExpense({
-        vehicleId: veh?.id || null,
-        vehicleName: veh?.nombre || 'General Flota',
-        descripcion: newExpense.descripcion,
-        monto: Number(newExpense.monto),
-        moneda: newExpense.moneda,
-        categoria: newExpense.categoria,
-        fecha: newExpense.fecha,
-      });
-      setNewExpense((prev) => ({ ...prev, descripcion: '', monto: 0 }));
-      await onRefresh();
-      notify('success', 'Gasto registrado en el libro financiero.');
+      if (editingExpenseId) {
+        await apiService.updateExpense(editingExpenseId, {
+          vehicleId: veh?.id || null,
+          vehicleName: veh?.nombre || 'General Flota',
+          descripcion: newExpense.descripcion,
+          monto: Number(newExpense.monto),
+          moneda: newExpense.moneda,
+          categoria: newExpense.categoria,
+          fecha: newExpense.fecha,
+        });
+        setEditingExpenseId(null);
+        setNewExpense({
+          vehicleId: '',
+          descripcion: '',
+          monto: 0,
+          moneda: 'BRL',
+          categoria: 'Mantenimiento',
+          fecha: getTodayYmd(),
+        });
+        await onRefresh();
+        notify('success', 'Gasto actualizado en el libro financiero.');
+      } else {
+        await apiService.addExpense({
+          vehicleId: veh?.id || null,
+          vehicleName: veh?.nombre || 'General Flota',
+          descripcion: newExpense.descripcion,
+          monto: Number(newExpense.monto),
+          moneda: newExpense.moneda,
+          categoria: newExpense.categoria,
+          fecha: newExpense.fecha,
+        });
+        setNewExpense((prev) => ({ ...prev, descripcion: '', monto: 0 }));
+        await onRefresh();
+        notify('success', 'Gasto registrado en el libro financiero.');
+      }
     } catch (err: any) {
-      notify('error', err.message || 'Error registrando gasto.');
+      notify('error', err.message || 'Error guardando gasto.');
     }
   };
 
@@ -627,8 +686,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     if (!editingRes) return;
     try {
       await apiService.updateReservation(editingRes.id, {
+        vehicleId: editingRes.vehicleId,
+        auto: editingRes.auto,
+        cliente: editingRes.cliente,
+        ci: editingRes.ci,
+        celular: editingRes.celular,
+        direccion: editingRes.direccion,
         inicio: editingRes.inicio,
         fin: editingRes.fin,
+        horaInicio: editingRes.horaInicio,
+        horaFin: editingRes.horaFin,
+        tarifaDiariaBrl: Number(editingRes.tarifaDiariaBrl || 0),
+        descuentoPorcentaje: Number(editingRes.descuentoPorcentaje || 0),
+        total: Number(editingRes.total || 0),
+        metodoPago: editingRes.metodoPago,
         status: editingRes.status,
         pagado: Number(editingRes.pagado || 0),
         cargosExtraBrl: Number(editingRes.cargosExtraBrl || 0),
@@ -644,7 +715,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       });
       setEditingRes(null);
       await onRefresh();
-      notify('success', 'Operación de entrega/devolución y finanzas actualizada.');
+      notify('success', 'Reserva, cliente, liquidación e inspección actualizados.');
     } catch (err: any) {
       notify('error', err.message || 'Error actualizando la reserva.');
     }
@@ -663,47 +734,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   const handleExportCsv = () => {
-    const download = (csv: string, filename: string) => {
-      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-    };
+    downloadAccountingCsv({ data, rates });
+    notify('success', 'Auditoría contable descargada en formato CSV.');
+  };
 
-    const resCsv =
-      'ID,Cliente,CI,Vehiculo,Inicio,Fin,Dias,TotalBRL,PagadoBRL,DepositoEstado,Estado,Metodo\n' +
-      data.reservations
-        .map(
-          (r) =>
-            `"${r.id}","${r.cliente}","${r.ci}","${r.auto}",${r.inicio},${r.fin},${r.dias},${r.total},${r.pagado},"${r.depositoEstado}","${r.status}","${r.metodoPago}"`
-        )
-        .join('\n');
-    download(resCsv, 'jm_reservas_finanzas.csv');
-
-    const cliCsv =
-      'ID,Nombre,Documento,Telefono,Categoria,DescuentoPct,ExoneradoDeposito,Alquileres,GastoTotalBRL\n' +
-      data.fixedClients
-        .map(
-          (c) =>
-            `"${c.id}","${c.fullName}","${c.documentId}","${c.phone}","${c.tier}",${c.discountPercent},${c.depositExempt},${c.totalRentals},${c.totalSpentBrl}`
-        )
-        .join('\n');
-    setTimeout(() => download(cliCsv, 'jm_clientes_fijos.csv'), 250);
-
-    const expCsv =
-      'Fecha,Vehiculo,Categoria,Descripcion,Monto,Moneda\n' +
-      data.expenses
-        .map(
-          (e) =>
-            `${e.fecha},"${e.vehicleName || 'General'}","${e.categoria}","${e.descripcion}",${e.monto},${e.moneda}`
-        )
-        .join('\n');
-    setTimeout(() => download(expCsv, 'jm_gastos_operativos.csv'), 500);
+  const handleExportExcel = () => {
+    downloadAccountingExcel({ data, rates });
+    notify('success', 'Libro de auditoría contable descargado en Excel (.xlsx).');
   };
 
   const navItems: { id: AdminSection; label: string; icon: React.ElementType }[] = [
@@ -753,11 +790,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           ))}
         </div>
 
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleExportExcel}
+            className="px-3.5 py-2 rounded-xl border border-emerald-700/25 bg-emerald-50 text-xs font-semibold text-emerald-900 hover:bg-emerald-700 hover:text-white flex items-center gap-1.5 whitespace-nowrap transition-colors"
+          >
+            <FileSpreadsheet size={14} /> Exportar Excel
+          </button>
           <button
             type="button"
             onClick={handleExportCsv}
-            className="px-4 py-2 rounded-xl border border-[#DFD6D0] bg-white text-xs font-semibold text-neutral-800 hover:bg-[#F6F3EE] flex items-center gap-1.5 whitespace-nowrap"
+            className="px-3.5 py-2 rounded-xl border border-[#DFD6D0] bg-white text-xs font-semibold text-neutral-800 hover:bg-[#F6F3EE] flex items-center gap-1.5 whitespace-nowrap"
           >
             <FileDown size={14} /> Exportar CSV
           </button>
@@ -952,7 +996,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </p>
               </div>
               <span className="text-xs font-mono text-neutral-500 tabular-nums">
-                {data.fleet.filter((v) => v.estado === 'Disponible').length}/{data.fleet.length} disponibles
+                {data.fleet.filter((v) => v.estado === 'Disponible').length} disp. ·{' '}
+                {data.fleet.filter((v) => v.estado === 'Alquilado').length} alq. ·{' '}
+                {data.fleet.filter((v) => v.estado === 'En Taller').length} taller
               </span>
             </div>
             <div className="overflow-x-auto">
@@ -989,6 +1035,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           className={
                             row.vehicle.estado === 'Disponible'
                               ? 'text-emerald-700 font-semibold'
+                              : row.vehicle.estado === 'Alquilado'
+                              ? 'text-amber-700 font-semibold'
                               : 'text-red-700 font-semibold'
                           }
                         >
@@ -1038,35 +1086,66 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </div>
           </div>
 
-          {/* Charts: Monthly Rental Contract Revenue LineChart + Expense Breakdown */}
+          {/* Charts: Interactive Recharts Monthly Revenue & Fleet Occupancy ComposedChart + Expense Breakdown */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <div className="lg:col-span-7 bg-white border border-[#E5DDD8] rounded-2xl p-6 h-[380px] flex flex-col">
-              <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+            <div className="lg:col-span-7 bg-white border border-[#E5DDD8] rounded-2xl p-6 h-[420px] flex flex-col">
+              <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
                 <div>
                   <h4 className="text-sm font-bold text-[#181214]">
-                    Ingresos Mensuales por Contratos de Alquiler (BRL)
+                    Evolución de Ingresos Mensuales y Tasa de Ocupación
                   </h4>
-                  <p className="text-xs text-neutral-500">
-                    {data.storageBackend === 'supabase' ? 'Contratos en Supabase' : 'Contratos registrados'} ·{' '}
-                    {activeReservations.length} contrato(s) activo(s)
+                  <p className="text-xs text-neutral-500 mt-0.5 tabular-nums">
+                    Facturación (R$), gastos y ocupación promedio de flota ({avgFleetOccupancyPct}%)
                   </p>
                 </div>
-                <span className="text-xs font-mono font-bold text-[#600010] tabular-nums">
-                  Total: R$ {totalBilledBrl.toLocaleString('es-PY', { maximumFractionDigits: 0 })}
-                </span>
+                <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1 bg-[#F6F3EE] p-1 rounded-lg border border-[#E5DDD8]">
+                    {([6, 12] as const).map((win) => (
+                      <button
+                        key={win}
+                        type="button"
+                        onClick={() => setChartWindowMonths(win)}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                          chartWindowMonths === win
+                            ? 'bg-[#600010] text-white'
+                            : 'text-neutral-600 hover:text-neutral-900'
+                        }`}
+                      >
+                        {win} meses
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
 
               <div className="flex-1 min-h-0">
                 <ResponsiveContainer width="100%" height="100%">
-                  <LineChart data={monthlyRevenueData} margin={{ top: 8, right: 16, left: 0, bottom: 4 }}>
+                  <ComposedChart data={monthlyMetricsData} margin={{ top: 8, right: 8, left: 0, bottom: 4 }}>
+                    <defs>
+                      <linearGradient id="jmIncomeGrad" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="5%" stopColor="#600010" stopOpacity={0.22} />
+                        <stop offset="95%" stopColor="#600010" stopOpacity={0.02} />
+                      </linearGradient>
+                    </defs>
                     <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#EFEAE6" />
                     <XAxis dataKey="label" fontSize={11} axisLine={false} tickLine={false} stroke="#6E6467" />
                     <YAxis
+                      yAxisId="left"
                       fontSize={11}
                       axisLine={false}
                       tickLine={false}
                       stroke="#6E6467"
                       tickFormatter={(val: number) => `R$${val}`}
+                    />
+                    <YAxis
+                      yAxisId="right"
+                      orientation="right"
+                      domain={[0, 100]}
+                      fontSize={11}
+                      axisLine={false}
+                      tickLine={false}
+                      stroke="#9A7B22"
+                      tickFormatter={(val: number) => `${val}%`}
                     />
                     <Tooltip
                       content={({ active, payload }) => {
@@ -1075,47 +1154,70 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           label: string;
                           ingresos: number;
                           cobrado: number;
+                          gastos: number;
+                          utilidad: number;
                           contratos: number;
+                          diasOcupados: number;
+                          diasDisponibles: number;
+                          ocupacionPct: number;
                         };
                         return (
-                          <div className="bg-white border border-[#DFD6D0] rounded-xl p-3 shadow-md text-xs space-y-1">
-                            <p className="font-bold text-[#181214]">
+                          <div className="bg-white border border-[#DFD6D0] rounded-xl p-3.5 shadow-lg text-xs space-y-1.5 min-w-[215px]">
+                            <p className="font-bold text-[#181214] border-b border-[#EFEAE6] pb-1">
                               {row.label} · {row.contratos} contrato(s)
                             </p>
-                            <p className="font-mono tabular-nums text-[#600010] font-semibold">
-                              Facturado: R$ {row.ingresos.toLocaleString('es-PY')}
+                            <p className="font-mono tabular-nums text-[#600010] font-semibold flex justify-between gap-4">
+                              <span>Ingresos:</span>
+                              <span>R$ {row.ingresos.toLocaleString('es-PY')}</span>
                             </p>
-                            <p className="font-mono tabular-nums text-[#A8861E] font-semibold">
-                              Cobrado: R$ {row.cobrado.toLocaleString('es-PY')}
+                            <p className="font-mono tabular-nums text-emerald-700 font-semibold flex justify-between gap-4">
+                              <span>Cobrado:</span>
+                              <span>R$ {row.cobrado.toLocaleString('es-PY')}</span>
                             </p>
-                            <p className="font-mono tabular-nums text-neutral-500">
-                              Gs. {Math.round(row.ingresos * rates.PYG).toLocaleString('es-PY')}
+                            <p className="font-mono tabular-nums text-neutral-600 flex justify-between gap-4">
+                              <span>Gastos:</span>
+                              <span>R$ {row.gastos.toLocaleString('es-PY')}</span>
+                            </p>
+                            <p className="font-mono tabular-nums text-[#9A7B22] font-bold flex justify-between gap-4 pt-1 border-t border-[#EFEAE6]">
+                              <span>Ocupación flota:</span>
+                              <span>
+                                {row.ocupacionPct}% ({row.diasOcupados}/{row.diasDisponibles}d)
+                              </span>
                             </p>
                           </div>
                         );
                       }}
                     />
-                    <Legend verticalAlign="top" height={28} />
-                    <Line
+                    <Legend verticalAlign="top" height={32} />
+                    <Area
+                      yAxisId="left"
                       type="monotone"
                       dataKey="ingresos"
-                      name="Ingresos Facturados (R$)"
+                      name="Ingresos (R$)"
                       stroke="#600010"
-                      strokeWidth={3}
-                      dot={{ r: 4, fill: '#600010', strokeWidth: 2, stroke: '#FFFFFF' }}
-                      activeDot={{ r: 6, fill: '#600010', stroke: '#D4AF37', strokeWidth: 2 }}
+                      strokeWidth={2.5}
+                      fill="url(#jmIncomeGrad)"
+                    />
+                    <Bar
+                      yAxisId="left"
+                      dataKey="gastos"
+                      name="Gastos (R$)"
+                      fill="#2D2528"
+                      radius={[4, 4, 0, 0]}
+                      barSize={14}
+                      opacity={0.75}
                     />
                     <Line
+                      yAxisId="right"
                       type="monotone"
-                      dataKey="cobrado"
-                      name="Cobrado Efectivo (R$)"
+                      dataKey="ocupacionPct"
+                      name="Ocupación (%)"
                       stroke="#D4AF37"
-                      strokeWidth={2.5}
-                      strokeDasharray="4 4"
-                      dot={{ r: 3.5, fill: '#D4AF37', strokeWidth: 1.5, stroke: '#FFFFFF' }}
-                      activeDot={{ r: 5 }}
+                      strokeWidth={3}
+                      dot={{ r: 4, fill: '#D4AF37', strokeWidth: 2, stroke: '#181214' }}
+                      activeDot={{ r: 6, fill: '#D4AF37', stroke: '#600010', strokeWidth: 2 }}
                     />
-                  </LineChart>
+                  </ComposedChart>
                 </ResponsiveContainer>
               </div>
             </div>
@@ -1539,7 +1641,45 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         </td>
                         <td className="px-4 py-3 font-semibold text-neutral-800">{r.status}</td>
                         <td className="px-4 py-3 text-right">
-                          <div className="inline-flex items-center gap-1.5">
+                          <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const matchedVeh =
+                                  data.fleet.find((v) => v.id === r.vehicleId || v.nombre === r.auto) || null;
+                                const matchedClient =
+                                  data.fixedClients.find(
+                                    (c) =>
+                                      c.id === r.clientId ||
+                                      c.documentId.trim().toLowerCase() === r.ci.trim().toLowerCase()
+                                  ) || null;
+                                downloadRentalContractPdf({
+                                  reservation: r,
+                                  vehicle: matchedVeh,
+                                  fixedClient: matchedClient,
+                                  rates,
+                                });
+                                notify('success', `Contrato PDF de ${r.cliente} generado.`);
+                              }}
+                              title="Descargar Contrato PDF"
+                              className="px-2.5 py-1.5 rounded-lg bg-[#600010]/10 text-[#600010] font-semibold hover:bg-[#600010] hover:text-white transition-colors inline-flex items-center gap-1 whitespace-nowrap"
+                            >
+                              <FileDown size={13} /> PDF
+                            </button>
+                            <a
+                              href={buildClientConfirmationWhatsAppUrl({
+                                reservation: r,
+                                vehicle:
+                                  data.fleet.find((v) => v.id === r.vehicleId || v.nombre === r.auto) || null,
+                                rates,
+                              })}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title="Confirmar reserva al cliente por WhatsApp"
+                              className="px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 font-semibold hover:bg-emerald-700 hover:text-white transition-colors inline-flex items-center gap-1 whitespace-nowrap"
+                            >
+                              <MessageCircle size={13} /> WhatsApp
+                            </a>
                             <button
                               type="button"
                               onClick={() =>
@@ -1549,9 +1689,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                   checklistRetorno: r.checklistRetorno || DEFAULT_CHECKLIST,
                                 })
                               }
-                              className="px-2.5 py-1.5 rounded-lg bg-[#F6F3EE] text-[#600010] font-semibold hover:bg-[#600010] hover:text-white transition-colors inline-flex items-center gap-1"
+                              className="px-2.5 py-1.5 rounded-lg bg-[#F6F3EE] text-[#600010] font-semibold hover:bg-[#600010] hover:text-white transition-colors inline-flex items-center gap-1 whitespace-nowrap"
                             >
-                              <ClipboardCheck size={13} /> Inspección / Pago
+                              <Edit3 size={13} /> Editar / Acta
                             </button>
                             {confirmDeleteResId === r.id ? (
                               <button
@@ -1775,6 +1915,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     className="w-full px-2.5 py-2.5 rounded-xl border border-[#DFD6D0] text-sm font-mono"
                   />
                 </div>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-neutral-600 mb-1">Ciudad / País</label>
+                <input
+                  type="text"
+                  value={clientForm.cityCountry}
+                  onChange={(e) => setClientForm({ ...clientForm, cityCountry: e.target.value })}
+                  placeholder="Paraguay / Brasil"
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#DFD6D0] text-sm"
+                />
+              </div>
+              <div className="sm:col-span-1 lg:col-span-3">
+                <label className="block text-xs font-medium text-neutral-600 mb-1">
+                  Notas / Preferencias del Cliente
+                </label>
+                <input
+                  type="text"
+                  value={clientForm.notes}
+                  onChange={(e) => setClientForm({ ...clientForm, notes: e.target.value })}
+                  placeholder="Observaciones de entrega, facturación o preferencias..."
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#DFD6D0] text-sm"
+                />
               </div>
             </div>
 
@@ -2042,6 +2204,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       {/* ==================== SECTION: FLEET & MECHANICAL LOG ==================== */}
       {section === 'FLEET' && (
         <div className="space-y-6 animate-fadeIn">
+          {/* Fleet Top Action Bar */}
+          <div className="bg-white border border-[#E5DDD8] rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <h3 className="text-lg font-bold luxury-title text-[#181214]">
+                Administración Integral de Flota ({data.fleet.length} unidades)
+              </h3>
+              <p className="text-xs text-neutral-500">
+                Agrega vehículos de cualquier tipo con su ficha técnica completa, fotos, precios, odómetro y vencimientos legales.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setEditingVehicleTarget(null);
+                setVehicleModalOpen(true);
+              }}
+              className="px-4 py-2.5 rounded-xl bg-[#600010] text-white text-xs font-semibold hover:bg-[#42000B] inline-flex items-center gap-2 whitespace-nowrap shadow-sm"
+            >
+              <Plus size={15} /> Agregar Nuevo Vehículo
+            </button>
+          </div>
+
           {/* Vehicle Compliance & Odometer Cards */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
             {data.fleet.map((originalVehicle) => {
@@ -2053,6 +2237,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               const cuotaBadge = getExpiryBadge(v.vencimientoCuota);
               const kmRemaining = (v.proximoServiceKm || 0) - (v.kilometrajeActual || 0);
 
+              const cabinThumbs = getVehicleCabinGallery(v);
+              const isManualMode = v.statusMode === 'manual';
+              const isStatusBusy = statusUpdatingId === v.id;
+
               const updateField = (patch: Partial<Vehicle>) => {
                 setVehicleEdits((prev) => ({ ...prev, [v.id]: { ...v, ...patch } }));
               };
@@ -2062,34 +2250,130 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   key={v.id}
                   className="bg-white border border-[#E5DDD8] rounded-2xl p-6 space-y-4"
                 >
-                  <div className="flex items-center justify-between gap-4 pb-4 border-b border-[#EBE4E0]">
-                    <div className="flex items-center gap-3.5">
-                      <img
+                  <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#EBE4E0]">
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <SmartVehicleImage
                         src={v.img}
                         alt={v.nombre}
-                        referrerPolicy="no-referrer"
-                        className="w-16 h-12 object-contain bg-[#F6F3EE] rounded-lg p-1"
+                        vehicleId={v.id}
+                        vehicleName={v.nombre}
+                        className="w-16 h-12 object-contain bg-[#F6F3EE] rounded-lg p-1 shrink-0"
                       />
-                      <div>
-                        <h4 className="font-bold text-base text-[#181214]">{v.nombre}</h4>
-                        <p className="text-xs font-mono text-neutral-500">
-                          {v.placa} · {v.motor}
+                      <div className="min-w-0">
+                        <h4 className="font-bold text-base text-[#181214] truncate">{v.nombre}</h4>
+                        <p className="text-xs font-mono text-neutral-500 truncate">
+                          {v.placa} · {v.pasajeros} plazas · {v.motor}
                         </p>
                       </div>
                     </div>
 
-                    <select
-                      value={v.estado}
-                      onChange={(e) => updateField({ estado: e.target.value as Vehicle['estado'] })}
-                      className={`px-3 py-1.5 rounded-lg border text-xs font-semibold ${
-                        v.estado === 'Disponible'
-                          ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
-                          : 'border-red-300 bg-red-50 text-red-800'
-                      }`}
-                    >
-                      <option value="Disponible">Disponible</option>
-                      <option value="En Taller">En Taller</option>
-                    </select>
+                    <div className="flex items-center gap-2 text-xs">
+                      <span
+                        className={`inline-flex items-center gap-1.5 font-semibold ${
+                          v.estado === 'Disponible'
+                            ? 'text-emerald-700'
+                            : v.estado === 'Alquilado'
+                            ? 'text-amber-700'
+                            : 'text-red-700'
+                        }`}
+                      >
+                        {v.estado === 'Disponible' ? (
+                          <CheckCircle2 size={14} />
+                        ) : v.estado === 'Alquilado' ? (
+                          <KeyRound size={14} />
+                        ) : (
+                          <Wrench size={14} />
+                        )}
+                        {v.estado}
+                      </span>
+                      <span className="text-[11px] font-mono text-neutral-500">
+                        ({isManualMode ? 'Manual' : 'Auto'})
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* One-Click Operational Status Switcher */}
+                  <div className="bg-[#FAF8F6] border border-[#E8E1DC] rounded-xl p-2 flex flex-wrap items-center justify-between gap-2">
+                    <div className="grid grid-cols-4 gap-1.5 w-full">
+                      <button
+                        type="button"
+                        disabled={isStatusBusy}
+                        onClick={() => handleQuickStatusChange(originalVehicle, 'Disponible', 'manual')}
+                        className={`px-2 py-1.5 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1 transition-colors whitespace-nowrap ${
+                          v.estado === 'Disponible' && isManualMode
+                            ? 'bg-emerald-700 text-white shadow-sm'
+                            : 'bg-white border border-[#DFD6D0] text-emerald-800 hover:bg-emerald-50'
+                        }`}
+                      >
+                        <CheckCircle2 size={12} /> Disponible
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isStatusBusy}
+                        onClick={() => handleQuickStatusChange(originalVehicle, 'Alquilado', 'manual')}
+                        className={`px-2 py-1.5 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1 transition-colors whitespace-nowrap ${
+                          v.estado === 'Alquilado' && isManualMode
+                            ? 'bg-amber-600 text-white shadow-sm'
+                            : 'bg-white border border-[#DFD6D0] text-amber-800 hover:bg-amber-50'
+                        }`}
+                      >
+                        <KeyRound size={12} /> Alquilado
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isStatusBusy}
+                        onClick={() => handleQuickStatusChange(originalVehicle, 'En Taller', 'manual')}
+                        className={`px-2 py-1.5 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1 transition-colors whitespace-nowrap ${
+                          v.estado === 'En Taller'
+                            ? 'bg-red-700 text-white shadow-sm'
+                            : 'bg-white border border-[#DFD6D0] text-red-700 hover:bg-red-50'
+                        }`}
+                      >
+                        <Wrench size={12} /> Taller
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isStatusBusy}
+                        onClick={() => handleQuickStatusChange(originalVehicle, 'Disponible', 'auto')}
+                        title="Cambiar automáticamente a Disponible o Alquilado según reservas del día"
+                        className={`px-2 py-1.5 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1 transition-colors whitespace-nowrap ${
+                          !isManualMode
+                            ? 'bg-[#600010] text-white shadow-sm'
+                            : 'bg-white border border-[#DFD6D0] text-neutral-700 hover:bg-[#F6F3EE]'
+                        }`}
+                      >
+                        <RefreshCw size={11} /> Auto
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* 3-Angle Cabina Real Paraguay Mini Strip */}
+                  <div className="grid grid-cols-3 gap-2">
+                    {[
+                      { label: 'Frontal Izq.', src: cabinThumbs.front },
+                      { label: 'Parte Atrás', src: cabinThumbs.rear },
+                      { label: 'Maletero', src: cabinThumbs.trunk },
+                    ].map((thumb) => (
+                      <button
+                        key={thumb.label}
+                        type="button"
+                        onClick={() => {
+                          setEditingVehicleTarget(v);
+                          setVehicleModalOpen(true);
+                        }}
+                        className="group relative h-14 rounded-lg overflow-hidden border border-[#E5DDD8] bg-[#181214] text-left"
+                      >
+                        <img
+                          src={thumb.src}
+                          alt={`${v.nombre} ${thumb.label}`}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover opacity-90 group-hover:scale-105 transition-transform"
+                        />
+                        <span className="absolute bottom-0 inset-x-0 bg-black/65 text-white text-[10px] font-medium px-1.5 py-0.5 truncate">
+                          {thumb.label}
+                        </span>
+                      </button>
+                    ))}
                   </div>
 
                   <div className="grid grid-cols-3 gap-3 text-xs">
@@ -2175,18 +2459,59 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </div>
                   </div>
 
-                  <button
-                    type="button"
-                    disabled={!dirty}
-                    onClick={() => handleSaveVehicle(v)}
-                    className={`w-full py-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
-                      dirty
-                        ? 'bg-[#600010] text-white hover:bg-[#42000B]'
-                        : 'bg-[#F6F3EE] text-neutral-400 cursor-not-allowed'
-                    }`}
-                  >
-                    <Save size={14} /> {dirty ? 'Guardar Cambios de Unidad' : 'Unidad Actualizada'}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={!dirty}
+                      onClick={() => handleSaveVehicle(v)}
+                      className={`flex-1 py-2.5 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+                        dirty
+                          ? 'bg-[#600010] text-white hover:bg-[#42000B]'
+                          : 'bg-[#F6F3EE] text-neutral-400 cursor-not-allowed'
+                      }`}
+                    >
+                      <Save size={14} /> {dirty ? 'Guardar Rápido' : 'Al Día'}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingVehicleTarget(v);
+                        setVehicleModalOpen(true);
+                      }}
+                      className="py-2.5 px-3 rounded-xl border border-[#DFD6D0] text-xs font-semibold text-[#181214] hover:border-[#600010] hover:text-[#600010] inline-flex items-center gap-1.5 whitespace-nowrap"
+                    >
+                      <Edit3 size={14} /> Ficha Completa
+                    </button>
+
+                    {confirmDeleteVehicleId === v.id ? (
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteVehicle(v)}
+                          className="py-2 px-2.5 rounded-xl bg-red-700 text-white text-[11px] font-bold hover:bg-red-800"
+                        >
+                          Confirmar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteVehicleId(null)}
+                          className="py-2 px-2 rounded-xl border border-[#DFD6D0] text-[11px]"
+                        >
+                          No
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteVehicleId(v.id)}
+                        title="Eliminar unidad"
+                        className="py-2.5 px-2.5 rounded-xl border border-[#DFD6D0] text-neutral-500 hover:text-red-700 hover:border-red-300 transition-colors"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    )}
+                  </div>
                 </div>
               );
             })}
@@ -2302,10 +2627,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   >
                     <div className="flex items-center justify-between gap-3">
                       <div className="flex items-center gap-3">
-                        <img
+                        <SmartVehicleImage
                           src={v.img}
                           alt={v.nombre}
-                          referrerPolicy="no-referrer"
+                          vehicleId={v.id}
+                          vehicleName={v.nombre}
                           className="w-14 h-10 object-contain bg-white rounded-lg p-1 border border-[#EFEAE6]"
                         />
                         <div>
@@ -2397,12 +2723,33 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="text-base font-bold luxury-title text-[#181214] flex items-center gap-2">
-                  <Wrench size={17} className="text-[#600010]" /> Registrar Tarea de Mantenimiento Preventivo
+                  <Wrench size={17} className="text-[#600010]" />{' '}
+                  {editingMaintId
+                    ? 'Editar Tarea de Mantenimiento'
+                    : 'Registrar Tarea de Mantenimiento Preventivo'}
                 </h3>
                 <p className="text-xs text-neutral-500 mt-0.5">
                   Actualiza automáticamente el odómetro del vehículo, programa el próximo service por km y opcionalmente registra el gasto.
                 </p>
               </div>
+              {editingMaintId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingMaintId(null);
+                    setMaintForm((prev) => ({
+                      ...prev,
+                      descripcion: '',
+                      costoBrl: 0,
+                      taller: '',
+                      proximaFecha: '',
+                    }));
+                  }}
+                  className="text-xs font-semibold text-neutral-500 hover:text-neutral-900"
+                >
+                  Cancelar edición
+                </button>
+              )}
             </div>
 
             {/* Quick Task Presets */}
@@ -2600,20 +2947,34 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-              <label className="inline-flex items-center gap-2 text-xs font-medium text-neutral-700 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={maintForm.syncExpense}
-                  onChange={(e) => setMaintForm({ ...maintForm, syncExpense: e.target.checked })}
-                  className="w-4 h-4 accent-[#600010]"
-                />
-                Imputar costo automáticamente al Libro de Gastos
-              </label>
+              {!editingMaintId ? (
+                <label className="inline-flex items-center gap-2 text-xs font-medium text-neutral-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={maintForm.syncExpense}
+                    onChange={(e) => setMaintForm({ ...maintForm, syncExpense: e.target.checked })}
+                    className="w-4 h-4 accent-[#600010]"
+                  />
+                  Imputar costo automáticamente al Libro de Gastos
+                </label>
+              ) : (
+                <span className="text-xs text-amber-800 font-medium">
+                  Editando registro existente del historial preventivo
+                </span>
+              )}
               <button
                 type="submit"
                 className="px-5 py-2.5 rounded-xl bg-[#600010] text-white text-xs font-semibold hover:bg-[#42000B] flex items-center gap-1.5"
               >
-                <Plus size={14} /> Registrar Tarea Preventiva
+                {editingMaintId ? (
+                  <>
+                    <Save size={14} /> Guardar Cambios Mecánicos
+                  </>
+                ) : (
+                  <>
+                    <Plus size={14} /> Registrar Tarea Preventiva
+                  </>
+                )}
               </button>
             </div>
           </form>
@@ -2692,29 +3053,57 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         R$ {log.costoBrl.toFixed(0)}
                       </td>
                       <td className="px-4 py-3 text-right">
-                        {confirmDeleteMaintId === log.id ? (
+                        <div className="inline-flex items-center justify-end gap-1">
                           <button
                             type="button"
-                            onClick={async () => {
-                              await apiService.deleteMaintenanceLog(log.id);
-                              setConfirmDeleteMaintId(null);
-                              await onRefresh();
-                              notify('success', 'Registro preventivo eliminado.');
+                            onClick={() => {
+                              setEditingMaintId(log.id);
+                              setMaintForm({
+                                vehicleId: log.vehicleId,
+                                tipo: log.tipo,
+                                fecha: log.fecha,
+                                kilometraje: log.kilometraje,
+                                proximoServiceKm: log.proximoServiceKm || log.kilometraje + 5000,
+                                proximaFecha: log.proximaFecha || '',
+                                taller: log.taller || '',
+                                descripcion: log.descripcion,
+                                costoBrl: log.costoBrl,
+                                syncExpense: false,
+                              });
+                              document
+                                .getElementById('preventive-task-form')
+                                ?.scrollIntoView({ behavior: 'smooth' });
                             }}
-                            className="px-2 py-1 rounded bg-red-700 text-white font-semibold"
+                            title="Editar mantenimiento"
+                            className="p-1.5 rounded-lg text-neutral-500 hover:text-[#600010] hover:bg-[#F6F3EE]"
+                            aria-label="Editar registro preventivo"
                           >
-                            Confirmar
+                            <Edit3 size={14} />
                           </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteMaintId(log.id)}
-                            className="p-1.5 rounded-lg text-neutral-400 hover:text-red-700 hover:bg-red-50"
-                            aria-label="Eliminar registro preventivo"
-                          >
-                            <Trash2 size={14} />
-                          </button>
-                        )}
+                          {confirmDeleteMaintId === log.id ? (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await apiService.deleteMaintenanceLog(log.id);
+                                setConfirmDeleteMaintId(null);
+                                await onRefresh();
+                                notify('success', 'Registro preventivo eliminado.');
+                              }}
+                              className="px-2 py-1 rounded bg-red-700 text-white font-semibold"
+                            >
+                              Confirmar
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteMaintId(log.id)}
+                              className="p-1.5 rounded-lg text-neutral-400 hover:text-red-700 hover:bg-red-50"
+                              aria-label="Eliminar registro preventivo"
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -2736,11 +3125,45 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       {section === 'EXPENSES' && (
         <div className="space-y-6 animate-fadeIn">
           <form
+            id="expense-entry-form"
             onSubmit={handleAddExpense}
             className="bg-white border border-[#E5DDD8] rounded-2xl p-6 space-y-4"
           >
-            <h3 className="text-base font-bold luxury-title text-[#181214]">Registrar Gasto Operativo</h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 text-sm">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-base font-bold luxury-title text-[#181214]">
+                {editingExpenseId ? 'Editar Gasto Operativo' : 'Registrar Gasto Operativo'}
+              </h3>
+              {editingExpenseId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingExpenseId(null);
+                    setNewExpense({
+                      vehicleId: '',
+                      descripcion: '',
+                      monto: 0,
+                      moneda: 'BRL',
+                      categoria: 'Mantenimiento',
+                      fecha: getTodayYmd(),
+                    });
+                  }}
+                  className="text-xs font-semibold text-neutral-500 hover:text-neutral-900"
+                >
+                  Cancelar edición
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-3 text-sm">
+              <div>
+                <label className="block text-xs font-medium text-neutral-600 mb-1">Fecha</label>
+                <input
+                  type="date"
+                  required
+                  value={newExpense.fecha}
+                  onChange={(e) => setNewExpense({ ...newExpense, fecha: e.target.value })}
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#DFD6D0] font-mono"
+                />
+              </div>
               <div>
                 <label className="block text-xs font-medium text-neutral-600 mb-1">Unidad (opcional)</label>
                 <select
@@ -2815,7 +3238,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   type="submit"
                   className="w-full py-2.5 px-4 rounded-xl bg-[#600010] text-white text-xs font-semibold hover:bg-[#42000B] flex items-center justify-center gap-1.5"
                 >
-                  <Plus size={14} /> Registrar
+                  {editingExpenseId ? (
+                    <>
+                      <Save size={14} /> Guardar
+                    </>
+                  ) : (
+                    <>
+                      <Plus size={14} /> Registrar
+                    </>
+                  )}
                 </button>
               </div>
             </div>
@@ -2886,29 +3317,53 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           - R$ {brlEq.toFixed(0)}
                         </td>
                         <td className="px-4 py-3 text-right">
-                          {confirmDeleteExpId === exp.id ? (
+                          <div className="inline-flex items-center justify-end gap-1">
                             <button
                               type="button"
-                              onClick={async () => {
-                                await apiService.deleteExpense(exp.id);
-                                setConfirmDeleteExpId(null);
-                                await onRefresh();
-                                notify('success', 'Gasto eliminado.');
+                              onClick={() => {
+                                setEditingExpenseId(exp.id);
+                                setNewExpense({
+                                  vehicleId: exp.vehicleId || '',
+                                  descripcion: exp.descripcion,
+                                  monto: exp.monto,
+                                  moneda: exp.moneda,
+                                  categoria: exp.categoria,
+                                  fecha: exp.fecha,
+                                });
+                                document
+                                  .getElementById('expense-entry-form')
+                                  ?.scrollIntoView({ behavior: 'smooth' });
                               }}
-                              className="px-2 py-1 rounded bg-red-700 text-white font-semibold"
+                              title="Editar gasto"
+                              className="p-1.5 rounded-lg text-neutral-500 hover:text-[#600010] hover:bg-[#F6F3EE]"
+                              aria-label="Editar gasto"
                             >
-                              Confirmar
+                              <Edit3 size={14} />
                             </button>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteExpId(exp.id)}
-                              className="p-1.5 rounded-lg text-neutral-400 hover:text-red-700 hover:bg-red-50"
-                              aria-label="Eliminar gasto"
-                            >
-                              <Trash2 size={14} />
-                            </button>
-                          )}
+                            {confirmDeleteExpId === exp.id ? (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await apiService.deleteExpense(exp.id);
+                                  setConfirmDeleteExpId(null);
+                                  await onRefresh();
+                                  notify('success', 'Gasto eliminado.');
+                                }}
+                                className="px-2 py-1 rounded bg-red-700 text-white font-semibold"
+                              >
+                                Confirmar
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteExpId(exp.id)}
+                                className="p-1.5 rounded-lg text-neutral-400 hover:text-red-700 hover:bg-red-50"
+                                aria-label="Eliminar gasto"
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     );
@@ -2940,7 +3395,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   Operación #{editingRes.id.slice(0, 8).toUpperCase()} · {editingRes.auto}
                 </p>
                 <h4 className="text-xl font-bold luxury-title text-[#181214]">
-                  Entrega, Recepción y Liquidación — {editingRes.cliente}
+                  Editar Reserva, Liquidación e Inspección — {editingRes.cliente}
                 </h4>
               </div>
               <button
@@ -2950,6 +3405,192 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               >
                 <X size={18} />
               </button>
+            </div>
+
+            {/* Editable Client, Vehicle & Dates */}
+            <div className="p-4 rounded-xl bg-[#FAF8F6] border border-[#E8E1DC] space-y-3 text-sm">
+              <p className="text-xs font-bold uppercase tracking-wider text-[#600010]">
+                Datos del Cliente, Unidad y Fechas
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className="lg:col-span-2">
+                  <label className="block text-xs font-medium text-neutral-600 mb-1">Nombre del Cliente</label>
+                  <input
+                    type="text"
+                    required
+                    value={editingRes.cliente}
+                    onChange={(e) => setEditingRes({ ...editingRes, cliente: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-[#DFD6D0] bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-neutral-600 mb-1">CI / RUC / DNI</label>
+                  <input
+                    type="text"
+                    required
+                    value={editingRes.ci}
+                    onChange={(e) => setEditingRes({ ...editingRes, ci: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-[#DFD6D0] bg-white font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-neutral-600 mb-1">WhatsApp</label>
+                  <input
+                    type="text"
+                    required
+                    value={editingRes.celular}
+                    onChange={(e) => setEditingRes({ ...editingRes, celular: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-[#DFD6D0] bg-white font-mono"
+                  />
+                </div>
+                <div className="lg:col-span-2">
+                  <label className="block text-xs font-medium text-neutral-600 mb-1">Dirección</label>
+                  <input
+                    type="text"
+                    value={editingRes.direccion}
+                    onChange={(e) => setEditingRes({ ...editingRes, direccion: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-[#DFD6D0] bg-white"
+                  />
+                </div>
+                <div className="lg:col-span-2">
+                  <label className="block text-xs font-medium text-neutral-600 mb-1">Vehículo Asignado</label>
+                  <select
+                    value={editingRes.vehicleId}
+                    onChange={(e) => {
+                      const nextVeh = data.fleet.find((v) => v.id === e.target.value);
+                      if (nextVeh) {
+                        setEditingRes({
+                          ...editingRes,
+                          vehicleId: nextVeh.id,
+                          auto: nextVeh.nombre,
+                          tarifaDiariaBrl: nextVeh.precio,
+                        });
+                      }
+                    }}
+                    className="w-full px-3 py-2 rounded-xl border border-[#DFD6D0] bg-white"
+                  >
+                    {data.fleet.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.nombre} ({v.placa}) — R$ {v.precio}/día
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-neutral-600 mb-1">Fecha Retiro</label>
+                  <input
+                    type="date"
+                    required
+                    value={editingRes.inicio}
+                    onChange={(e) => setEditingRes({ ...editingRes, inicio: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-[#DFD6D0] bg-white font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-neutral-600 mb-1">Hora Retiro</label>
+                  <input
+                    type="time"
+                    value={editingRes.horaInicio}
+                    onChange={(e) => setEditingRes({ ...editingRes, horaInicio: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-[#DFD6D0] bg-white font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-neutral-600 mb-1">Fecha Devolución</label>
+                  <input
+                    type="date"
+                    required
+                    min={editingRes.inicio}
+                    value={editingRes.fin}
+                    onChange={(e) => setEditingRes({ ...editingRes, fin: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-[#DFD6D0] bg-white font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-neutral-600 mb-1">Hora Devolución</label>
+                  <input
+                    type="time"
+                    value={editingRes.horaFin}
+                    onChange={(e) => setEditingRes({ ...editingRes, horaFin: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-[#DFD6D0] bg-white font-mono"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Editable Pricing & Payment */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-sm">
+              <div>
+                <label className="block text-xs font-medium text-neutral-600 mb-1">Tarifa Diaria (R$)</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={editingRes.tarifaDiariaBrl}
+                  onChange={(e) =>
+                    setEditingRes({ ...editingRes, tarifaDiariaBrl: Number(e.target.value) })
+                  }
+                  className="w-full px-3 py-2 rounded-xl border border-[#DFD6D0] font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-neutral-600 mb-1">Descuento (%)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={editingRes.descuentoPorcentaje}
+                  onChange={(e) =>
+                    setEditingRes({ ...editingRes, descuentoPorcentaje: Number(e.target.value) })
+                  }
+                  className="w-full px-3 py-2 rounded-xl border border-[#DFD6D0] font-mono"
+                />
+              </div>
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-xs font-medium text-neutral-600">Total Contrato (R$)</label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const days = calculateRentalDays(editingRes.inicio, editingRes.fin);
+                      const base =
+                        Number(editingRes.tarifaDiariaBrl || 0) *
+                        days *
+                        (1 - Number(editingRes.descuentoPorcentaje || 0) / 100);
+                      const nextTotal = Math.max(
+                        0,
+                        Number((base + Number(editingRes.cargosExtraBrl || 0)).toFixed(2))
+                      );
+                      setEditingRes({ ...editingRes, total: nextTotal, dias: days });
+                    }}
+                    className="text-[10px] font-semibold text-[#600010] hover:underline"
+                  >
+                    Recalcular ({calculateRentalDays(editingRes.inicio, editingRes.fin)}d)
+                  </button>
+                </div>
+                <input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  value={editingRes.total}
+                  onChange={(e) => setEditingRes({ ...editingRes, total: Number(e.target.value) })}
+                  className="w-full px-3 py-2 rounded-xl border border-[#DFD6D0] font-mono font-bold text-[#600010]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-neutral-600 mb-1">Método de Pago</label>
+                <select
+                  value={editingRes.metodoPago}
+                  onChange={(e) =>
+                    setEditingRes({ ...editingRes, metodoPago: e.target.value as PaymentMethod })
+                  }
+                  className="w-full px-3 py-2 rounded-xl border border-[#DFD6D0]"
+                >
+                  <option value="PIX">PIX (Brasil)</option>
+                  <option value="Efectivo">Efectivo</option>
+                  <option value="Transferencia">Transferencia SIPAP</option>
+                  <option value="Tarjeta">Tarjeta</option>
+                </select>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
@@ -3177,23 +3818,92 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center justify-end gap-3 pt-3 border-t border-[#EBE4E0]">
-              <button
-                type="button"
-                onClick={() => setEditingRes(null)}
-                className="px-4 py-2 rounded-xl border border-[#DFD6D0] text-xs font-semibold text-neutral-700"
-              >
-                Cancelar
-              </button>
-              <button
-                type="submit"
-                className="px-5 py-2.5 rounded-xl bg-[#600010] text-white text-xs font-semibold hover:bg-[#42000B] flex items-center gap-1.5"
-              >
-                <CheckCircle2 size={14} /> Guardar Inspección y Liquidación
-              </button>
+            <div>
+              <label className="block text-xs font-medium text-neutral-600 mb-1">
+                Notas Operativas / Observaciones del Contrato
+              </label>
+              <textarea
+                rows={2}
+                value={editingRes.notas || ''}
+                onChange={(e) => setEditingRes({ ...editingRes, notas: e.target.value })}
+                placeholder="Observaciones adicionales sobre la entrega, cliente o vehículo..."
+                className="w-full px-3 py-2 rounded-xl border border-[#DFD6D0] text-sm"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#EBE4E0]">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const matchedVeh =
+                      data.fleet.find(
+                        (v) => v.id === editingRes.vehicleId || v.nombre === editingRes.auto
+                      ) || null;
+                    const matchedClient =
+                      data.fixedClients.find(
+                        (c) =>
+                          c.id === editingRes.clientId ||
+                          c.documentId.trim().toLowerCase() === editingRes.ci.trim().toLowerCase()
+                      ) || null;
+                    downloadRentalContractPdf({
+                      reservation: editingRes,
+                      vehicle: matchedVeh,
+                      fixedClient: matchedClient,
+                      rates,
+                    });
+                    notify('success', `Contrato PDF de ${editingRes.cliente} generado.`);
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-[#F6F3EE] border border-[#DFD6D0] text-[#600010] text-xs font-semibold hover:bg-[#EDE5DD] inline-flex items-center gap-1.5"
+                >
+                  <FileDown size={14} /> Descargar Contrato PDF
+                </button>
+                <a
+                  href={buildClientConfirmationWhatsAppUrl({
+                    reservation: editingRes,
+                    vehicle:
+                      data.fleet.find(
+                        (v) => v.id === editingRes.vehicleId || v.nombre === editingRes.auto
+                      ) || null,
+                    rates,
+                  })}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-3.5 py-2 rounded-xl bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 inline-flex items-center gap-1.5"
+                >
+                  <MessageCircle size={14} /> Confirmar WhatsApp
+                </a>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingRes(null)}
+                  className="px-4 py-2 rounded-xl border border-[#DFD6D0] text-xs font-semibold text-neutral-700"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2.5 rounded-xl bg-[#600010] text-white text-xs font-semibold hover:bg-[#42000B] flex items-center gap-1.5"
+                >
+                  <CheckCircle2 size={14} /> Guardar Inspección y Liquidación
+                </button>
+              </div>
             </div>
           </form>
         </div>
+      )}
+
+      {vehicleModalOpen && (
+        <VehicleEditorModal
+          initialVehicle={editingVehicleTarget}
+          onSave={handleSaveVehicle}
+          onClose={() => {
+            setVehicleModalOpen(false);
+            setEditingVehicleTarget(null);
+          }}
+        />
       )}
     </div>
   );

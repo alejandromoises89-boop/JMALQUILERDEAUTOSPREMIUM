@@ -7,6 +7,8 @@ import {
   PublicCatalogData,
   Reservation,
   Vehicle,
+  VehicleStatus,
+  VehicleStatusMode,
 } from '../types';
 
 let memoryAdminToken: string | null = null;
@@ -205,6 +207,27 @@ export const apiService = {
     return parseJsonOrThrow<Vehicle>(res);
   },
 
+  async setVehicleStatus(
+    id: string,
+    estado: VehicleStatus,
+    mode: VehicleStatusMode = 'manual'
+  ): Promise<Vehicle> {
+    const res = await fetch(apiUrl(`/api/admin/vehicles/${encodeURIComponent(id)}/status`), {
+      method: 'PATCH',
+      headers: authHeaders(),
+      body: JSON.stringify({ estado, mode }),
+    });
+    return parseJsonOrThrow<Vehicle>(res);
+  },
+
+  async deleteVehicle(id: string): Promise<void> {
+    const res = await fetch(apiUrl(`/api/admin/vehicles/${encodeURIComponent(id)}`), {
+      method: 'DELETE',
+      headers: authHeaders(),
+    });
+    await parseJsonOrThrow(res);
+  },
+
   async saveFixedClient(
     client: Omit<FixedClient, 'id' | 'totalRentals' | 'totalSpentBrl' | 'createdAt'> & { id?: string }
   ): Promise<FixedClient> {
@@ -233,6 +256,15 @@ export const apiService = {
     return parseJsonOrThrow<Expense>(res);
   },
 
+  async updateExpense(id: string, patch: Partial<Expense>): Promise<Expense> {
+    const res = await fetch(apiUrl(`/api/admin/expenses/${encodeURIComponent(id)}`), {
+      method: 'PATCH',
+      headers: authHeaders(),
+      body: JSON.stringify(patch),
+    });
+    return parseJsonOrThrow<Expense>(res);
+  },
+
   async deleteExpense(id: string): Promise<void> {
     const res = await fetch(apiUrl(`/api/admin/expenses/${encodeURIComponent(id)}`), {
       method: 'DELETE',
@@ -248,6 +280,15 @@ export const apiService = {
       method: 'POST',
       headers: authHeaders(),
       body: JSON.stringify(log),
+    });
+    return parseJsonOrThrow<MaintenanceLog>(res);
+  },
+
+  async updateMaintenanceLog(id: string, patch: Partial<MaintenanceLog>): Promise<MaintenanceLog> {
+    const res = await fetch(apiUrl(`/api/admin/maintenance/${encodeURIComponent(id)}`), {
+      method: 'PATCH',
+      headers: authHeaders(),
+      body: JSON.stringify(patch),
     });
     return parseJsonOrThrow<MaintenanceLog>(res);
   },

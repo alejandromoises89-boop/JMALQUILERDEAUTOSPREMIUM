@@ -1,11 +1,16 @@
-export type VehicleStatus = 'Disponible' | 'En Taller';
+export type VehicleStatus = 'Disponible' | 'En Taller' | 'Alquilado';
+export type VehicleStatusMode = 'auto' | 'manual';
 
 export interface Vehicle {
   id: string;
   nombre: string;
   precio: number; // En BRL (R$)
   img: string;
+  interiorImg?: string;
+  rearImg?: string;
+  trunkImg?: string;
   estado: VehicleStatus;
+  statusMode?: VehicleStatusMode;
   placa: string;
   color: string;
   transmision: string;

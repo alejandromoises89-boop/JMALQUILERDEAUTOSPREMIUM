@@ -189,12 +189,51 @@ async function startServer() {
     }
   });
 
+  app.post('/api/admin/vehicles', requireAdmin, async (req, res) => {
+    try {
+      const body = req.body || {};
+      const created = await dbStore.upsertVehicle({
+        ...body,
+        id: body.id ? String(body.id) : crypto.randomUUID(),
+      });
+      res.status(201).json(created);
+    } catch (error: any) {
+      res.status(400).json({ error: error.message || 'Error creando unidad.' });
+    }
+  });
+
   app.put('/api/admin/vehicles/:id', requireAdmin, async (req, res) => {
     try {
       const updated = await dbStore.upsertVehicle({ ...req.body, id: String(req.params.id) });
       res.json(updated);
     } catch (error: any) {
       res.status(400).json({ error: error.message || 'Error actualizando unidad.' });
+    }
+  });
+
+  app.patch('/api/admin/vehicles/:id/status', requireAdmin, async (req, res) => {
+    try {
+      const body = req.body || {};
+      const estado =
+        body.estado === 'En Taller'
+          ? 'En Taller'
+          : body.estado === 'Alquilado'
+          ? 'Alquilado'
+          : 'Disponible';
+      const mode = body.mode === 'auto' ? 'auto' : 'manual';
+      const updated = await dbStore.setVehicleStatus(String(req.params.id), estado, mode);
+      res.json(updated);
+    } catch (error: any) {
+      res.status(400).json({ error: error.message || 'Error actualizando estado de la unidad.' });
+    }
+  });
+
+  app.delete('/api/admin/vehicles/:id', requireAdmin, async (req, res) => {
+    try {
+      await dbStore.deleteVehicle(String(req.params.id));
+      res.json({ ok: true });
+    } catch (error: any) {
+      res.status(400).json({ error: error.message || 'Error eliminando unidad.' });
     }
   });
 
@@ -233,6 +272,15 @@ async function startServer() {
     }
   });
 
+  app.patch('/api/admin/expenses/:id', requireAdmin, async (req, res) => {
+    try {
+      const updated = await dbStore.updateExpense(String(req.params.id), req.body || {});
+      res.json(updated);
+    } catch (error: any) {
+      res.status(400).json({ error: error.message || 'Error actualizando gasto.' });
+    }
+  });
+
   app.delete('/api/admin/expenses/:id', requireAdmin, async (req, res) => {
     try {
       await dbStore.deleteExpense(String(req.params.id));
@@ -252,6 +300,15 @@ async function startServer() {
       res.status(201).json(created);
     } catch (error: any) {
       res.status(400).json({ error: error.message || 'Error registrando servicio mecánico.' });
+    }
+  });
+
+  app.patch('/api/admin/maintenance/:id', requireAdmin, async (req, res) => {
+    try {
+      const updated = await dbStore.updateMaintenanceLog(String(req.params.id), req.body || {});
+      res.json(updated);
+    } catch (error: any) {
+      res.status(400).json({ error: error.message || 'Error actualizando registro mecánico.' });
     }
   });
 

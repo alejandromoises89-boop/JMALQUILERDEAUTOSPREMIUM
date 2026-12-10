@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import {
+  Box,
   Calendar,
-  Car,
+  Camera,
   CheckCircle2,
   ChevronDown,
   ChevronLeft,
@@ -11,6 +12,7 @@ import {
   Fuel,
   Gauge,
   Info,
+  KeyRound,
   Move,
   Scale,
   Shield,
@@ -20,6 +22,8 @@ import {
 } from 'lucide-react';
 import { ExchangeRates, PublicBlockedRange, Vehicle } from '../types';
 import { findRangeConflict, formatDisplayDate, formatYmd, getTodayYmd, isDateOccupied } from '../utils/dateUtils';
+import { ShowroomViewMode } from './Showroom3DModal';
+import { SmartVehicleImage } from './SmartVehicleImage';
 
 interface VehicleCardProps {
   vehicle: Vehicle;
@@ -28,6 +32,7 @@ interface VehicleCardProps {
   filterStart?: string;
   filterEnd?: string;
   onSelect: (vehicle: Vehicle, prefillStart?: string, prefillEnd?: string) => void;
+  onOpen3D?: (vehicle: Vehicle, mode: ShowroomViewMode) => void;
 }
 
 const DAYS_ES = ['Do', 'Lu', 'Ma', 'Mi', 'Ju', 'Vi', 'Sá'];
@@ -155,52 +160,84 @@ export const VehicleCard: React.FC<VehicleCardProps> = ({
   filterStart,
   filterEnd,
   onSelect,
+  onOpen3D,
 }) => {
   const [showSpecs, setShowSpecs] = useState(false);
-  const [imgError, setImgError] = useState(false);
 
-  const isOperational = vehicle.estado === 'Disponible';
+  const isWorkshop = vehicle.estado === 'En Taller';
+  const isRented = vehicle.estado === 'Alquilado';
+  const isBookable = !isWorkshop;
   const rangeConflict =
     filterStart && filterEnd ? findRangeConflict(filterStart, filterEnd, occupiedRanges) : undefined;
-  const canBookForFilter = isOperational && !rangeConflict;
+  const canBookForFilter = isBookable && !rangeConflict;
 
   return (
-    <article className="bg-white rounded-2xl border border-[#E5DDD8] overflow-hidden transition-shadow duration-200 hover:shadow-lg flex flex-col lg:flex-row">
+    <article className="group vehicle-card-luxury bg-white rounded-2xl border border-[#E5DDD8] overflow-hidden flex flex-col lg:flex-row">
       {/* Left Showroom Panel */}
-      <div className="lg:w-7/12 bg-[#F6F3EE] p-6 lg:p-10 flex flex-col justify-between relative min-h-[290px]">
-        <div className="flex items-center justify-between gap-4 text-xs">
+      <div className="lg:w-7/12 bg-gradient-to-br from-[#F7F4EF] via-[#F4EFE9] to-[#EDE5DD] p-6 lg:p-10 flex flex-col justify-between relative min-h-[300px] overflow-hidden">
+        {/* Subtle Gold Spotlight & Luxury Sheen Sweep */}
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 bg-[radial-gradient(circle_at_50%_52%,rgba(212,175,55,0.16),transparent_65%)] opacity-0 group-hover:opacity-100 transition-opacity duration-500 pointer-events-none"
+        />
+        <div aria-hidden="true" className="absolute inset-0 vehicle-card-sheen" />
+
+        <div className="relative z-10 flex items-center justify-between gap-4 text-xs">
           <span
             className={`inline-flex items-center gap-1.5 font-semibold ${
-              isOperational ? 'text-emerald-800' : 'text-red-700'
+              isWorkshop
+                ? 'text-red-700'
+                : isRented
+                ? 'text-amber-700'
+                : 'text-emerald-800'
             }`}
           >
-            {isOperational ? <CheckCircle2 size={14} /> : <Wrench size={14} />}
-            {vehicle.estado}
+            {isWorkshop ? (
+              <Wrench size={14} />
+            ) : isRented ? (
+              <KeyRound size={14} />
+            ) : (
+              <CheckCircle2 size={14} />
+            )}
+            {isRented ? 'Alquilado hoy' : vehicle.estado}
           </span>
           <span className="font-mono text-xs text-neutral-600 tracking-wider">
             Placa {vehicle.placa} · {vehicle.color}
           </span>
         </div>
 
-        <div className="flex-1 flex items-center justify-center py-6">
-          {!imgError && vehicle.img ? (
-            <img
-              src={vehicle.img}
-              alt={vehicle.nombre}
-              referrerPolicy="no-referrer"
-              onError={() => setImgError(true)}
-              className="w-full max-h-[260px] lg:max-h-[320px] object-contain drop-shadow-[0_18px_28px_rgba(24,18,20,0.18)] transition-transform duration-300 hover:scale-[1.03]"
-            />
-          ) : (
-            <div className="w-full h-56 rounded-xl bg-gradient-to-br from-[#EDE6E1] to-[#E2D8D2] flex flex-col items-center justify-center text-[#600010]/60 gap-2">
-              <Car size={44} />
-              <span className="text-sm font-serif font-bold">{vehicle.nombre}</span>
-            </div>
-          )}
+        <div className="relative z-10 flex-1 flex items-center justify-center py-6">
+          <SmartVehicleImage
+            src={vehicle.img}
+            alt={vehicle.nombre}
+            vehicleId={vehicle.id}
+            vehicleName={vehicle.nombre}
+            className="w-full max-h-[260px] lg:max-h-[320px] object-contain drop-shadow-[0_18px_28px_rgba(24,18,20,0.18)] transition-transform duration-500 ease-out group-hover:scale-[1.045] group-hover:-translate-y-1.5"
+          />
         </div>
 
+        {/* 3D & 360° Interactive Dealership Launch Bar */}
+        {onOpen3D && (
+          <div className="relative z-10 flex flex-wrap items-center justify-center sm:justify-start gap-2 pb-4">
+            <button
+              type="button"
+              onClick={() => onOpen3D(vehicle, 'exterior')}
+              className="px-3.5 py-2 rounded-xl bg-[#181214] text-[#D4AF37] hover:bg-[#600010] hover:text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-all duration-200 shadow-sm active:scale-95 whitespace-nowrap"
+            >
+              <Box size={14} /> Vista 3D · 360°
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpen3D(vehicle, 'cabina_real')}
+              className="px-3.5 py-2 rounded-xl bg-[#D4AF37]/20 border border-[#D4AF37]/60 text-[#181214] hover:bg-[#D4AF37] text-xs font-semibold inline-flex items-center gap-1.5 transition-all duration-200 shadow-sm active:scale-95 whitespace-nowrap"
+            >
+              <Camera size={14} className="text-[#600010]" /> Cabina Real · Maletero
+            </button>
+          </div>
+        )}
+
         {/* Clean Key Technical Row */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-5 border-t border-[#E4DCD6] text-xs">
+        <div className="relative z-10 grid grid-cols-2 sm:grid-cols-4 gap-4 pt-5 border-t border-[#E4DCD6] text-xs">
           <div>
             <p className="text-neutral-500 flex items-center gap-1.5 mb-0.5">
               <Users size={13} className="text-[#600010]" /> Capacidad
@@ -333,12 +370,16 @@ export const VehicleCard: React.FC<VehicleCardProps> = ({
             <AvailabilityCalendar occupiedRanges={occupiedRanges} />
           </div>
 
-          {rangeConflict && (
+          {rangeConflict ? (
             <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
               Ocupado del <strong>{formatDisplayDate(rangeConflict.inicio)}</strong> al{' '}
               <strong>{formatDisplayDate(rangeConflict.fin)}</strong>. Elige otras fechas en la reserva.
             </div>
-          )}
+          ) : isRented ? (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+              Unidad en alquiler actualmente. Consulta el calendario arriba para elegir las próximas fechas libres.
+            </div>
+          ) : null}
         </div>
 
         {/* Price & Action Footer */}
@@ -358,18 +399,20 @@ export const VehicleCard: React.FC<VehicleCardProps> = ({
 
           <button
             type="button"
-            disabled={!isOperational}
+            disabled={!isBookable}
             onClick={() => onSelect(vehicle, canBookForFilter ? filterStart : undefined, canBookForFilter ? filterEnd : undefined)}
             className={`w-full py-3.5 px-5 rounded-xl font-semibold text-sm flex items-center justify-center gap-2 transition-colors whitespace-nowrap ${
-              isOperational
+              isBookable
                 ? 'bg-[#600010] text-white hover:bg-[#42000B]'
                 : 'bg-neutral-100 text-neutral-400 cursor-not-allowed'
             }`}
           >
-            {isOperational ? (
+            {isBookable ? (
               <>
                 {canBookForFilter && filterStart && filterEnd
                   ? 'Reservar fechas elegidas'
+                  : isRented
+                  ? 'Reservar próximas fechas'
                   : 'Reservar unidad'}
                 <ChevronRight size={16} />
               </>
