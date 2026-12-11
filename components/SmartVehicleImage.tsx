@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { getLocalVehicleFallback } from '../utils/vehicleImages';
+import { getLocalVehicleFallback, isStockReferenceUrl } from '../utils/vehicleImages';
 
 interface SmartVehicleImageProps {
   src?: string;
   alt: string;
   vehicleId?: string;
   vehicleName?: string;
+  vehicleColor?: string;
   fallbackSrc?: string;
   className?: string;
 }
@@ -15,22 +16,44 @@ export const SmartVehicleImage: React.FC<SmartVehicleImageProps> = ({
   alt,
   vehicleId,
   vehicleName,
+  vehicleColor,
   fallbackSrc,
   className = '',
 }) => {
-  const resolvedFallback = fallbackSrc || getLocalVehicleFallback(vehicleId, vehicleName || alt);
-  const [activeSrc, setActiveSrc] = useState<string>(resolvedFallback);
+  const resolvedFallback =
+    fallbackSrc || getLocalVehicleFallback(vehicleId, vehicleName || alt, vehicleColor);
+  const [activeSrc, setActiveSrc] = useState<string>(() => {
+    const clean = String(src || '').trim();
+    if (!clean) return resolvedFallback;
+    // Skip remote fragile stock seed URLs (e.g. legacy i.ibb.co) and render bundled reference asset directly
+    if (/^https?:\/\//i.test(clean) && isStockReferenceUrl(clean)) {
+      return resolvedFallback;
+    }
+    if (!/^https?:\/\//i.test(clean)) {
+      return clean;
+    }
+    return resolvedFallback;
+  });
 
   useEffect(() => {
-    setActiveSrc(resolvedFallback);
-    if (!src || src === resolvedFallback) return;
-
-    // Non-remote local/data URLs can be applied directly
-    if (!/^https?:\/\//i.test(src)) {
-      setActiveSrc(src);
+    const clean = String(src || '').trim();
+    if (!clean || clean === resolvedFallback) {
+      setActiveSrc(resolvedFallback);
       return;
     }
 
+    if (/^https?:\/\//i.test(clean) && isStockReferenceUrl(clean)) {
+      setActiveSrc(resolvedFallback);
+      return;
+    }
+
+    // Non-remote local/data URLs can be applied directly
+    if (!/^https?:\/\//i.test(clean)) {
+      setActiveSrc(clean);
+      return;
+    }
+
+    setActiveSrc(resolvedFallback);
     let cancelled = false;
     const probe = new Image();
     probe.referrerPolicy = 'no-referrer';
@@ -42,7 +65,7 @@ export const SmartVehicleImage: React.FC<SmartVehicleImageProps> = ({
     probe.onload = () => {
       window.clearTimeout(timer);
       if (!cancelled && probe.naturalWidth > 0) {
-        setActiveSrc(src);
+        setActiveSrc(clean);
       }
     };
 
@@ -50,7 +73,7 @@ export const SmartVehicleImage: React.FC<SmartVehicleImageProps> = ({
       window.clearTimeout(timer);
     };
 
-    probe.src = src;
+    probe.src = clean;
 
     return () => {
       cancelled = true;

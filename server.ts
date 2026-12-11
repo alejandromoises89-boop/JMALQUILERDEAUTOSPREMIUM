@@ -9,6 +9,7 @@ import {
   requireAdmin,
   verifyAdminLogin,
 } from './server/auth.ts';
+import { SmsActionError, smsService } from './server/smsService.ts';
 import { ConflictError, dbStore } from './server/store.ts';
 
 const PORT = 3000;
@@ -17,8 +18,44 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '12mb' }));
 
+  const allowedOrigins = new Set(
+    (process.env.ALLOWED_ORIGIN || '')
+      .split(',')
+      .map((s) => s.trim().replace(/\/+$/, ''))
+      .filter(Boolean)
+  );
+
   app.use('/api', (req, res, next) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
+    const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+    const normalizedOrigin = originHeader.replace(/\/+$/, '');
+    const isProtectedRoute = req.path.startsWith('/admin') || req.path.startsWith('/ai');
+
+    const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    let isSameHostOrigin = false;
+    if (normalizedOrigin && reqHost) {
+      try {
+        isSameHostOrigin = new URL(normalizedOrigin).host.toLowerCase() === reqHost;
+      } catch {
+        isSameHostOrigin = false;
+      }
+    }
+
+    if (isProtectedRoute) {
+      if (normalizedOrigin) {
+        if (isSameHostOrigin || allowedOrigins.has(normalizedOrigin)) {
+          res.setHeader('Access-Control-Allow-Origin', originHeader);
+          res.setHeader('Vary', 'Origin');
+        } else if (req.method === 'OPTIONS') {
+          return res.sendStatus(403);
+        }
+      }
+    } else {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+    }
+
     res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
     if (req.method === 'OPTIONS') {
@@ -321,6 +358,57 @@ async function startServer() {
     }
   });
 
+  // --- AUTOMATED 24H SMS REMINDERS (ADMIN) ---
+  app.get('/api/admin/sms', requireAdmin, async (_req, res) => {
+    try {
+      const overview = await smsService.getOverview();
+      res.json(overview);
+    } catch (error: any) {
+      res.status(500).json({ error: error.message || 'Error cargando módulo de recordatorios SMS.' });
+    }
+  });
+
+  app.put('/api/admin/sms/settings', requireAdmin, async (req, res) => {
+    try {
+      const body = req.body || {};
+      const updated = await smsService.saveSettings({
+        enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
+        hoursBefore: body.hoursBefore !== undefined ? Number(body.hoursBefore) : undefined,
+        defaultCountryCode:
+          typeof body.defaultCountryCode === 'string' ? body.defaultCountryCode : undefined,
+        template: typeof body.template === 'string' ? body.template : undefined,
+      });
+      res.json(updated);
+    } catch (error: any) {
+      res.status(400).json({ error: error.message || 'No se pudo guardar la configuración SMS.' });
+    }
+  });
+
+  app.post('/api/admin/sms/send/:reservationId', requireAdmin, async (req, res) => {
+    try {
+      const customMessage =
+        typeof req.body?.message === 'string' ? req.body.message : undefined;
+      const logEntry = await smsService.sendReminderForReservation(
+        String(req.params.reservationId),
+        customMessage,
+        'manual'
+      );
+      res.json(logEntry);
+    } catch (error: any) {
+      const status = error instanceof SmsActionError ? error.statusCode : 500;
+      res.status(status).json({ error: error.message || 'No se pudo enviar el SMS.' });
+    }
+  });
+
+  app.post('/api/admin/sms/run-check', requireAdmin, async (_req, res) => {
+    try {
+      const summary = await smsService.runDueRemindersCheck(true);
+      res.json(summary);
+    } catch (error: any) {
+      res.status(500).json({ error: error.message || 'Error ejecutando verificación de SMS.' });
+    }
+  });
+
   // --- SERVER-SIDE GEMINI BUSINESS INTELLIGENCE ---
   app.post('/api/ai/analyze', requireAdmin, async (req, res) => {
     try {
@@ -407,6 +495,7 @@ ${fleetBreakdown}`;
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`JM Alquiler server running on http://0.0.0.0:${PORT}`);
+    smsService.startScheduler();
   });
 }
 

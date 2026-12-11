@@ -6,6 +6,9 @@ import {
   MaintenanceLog,
   PublicCatalogData,
   Reservation,
+  SmsOverviewResponse,
+  SmsReminderLog,
+  SmsReminderSettings,
   Vehicle,
   VehicleStatus,
   VehicleStatusMode,
@@ -309,5 +312,46 @@ export const apiService = {
     });
     const data = await parseJsonOrThrow<{ analysis: string }>(res);
     return data.analysis;
+  },
+
+  // --- ADMIN SMS REMINDERS ---
+  async getSmsOverview(): Promise<SmsOverviewResponse> {
+    const res = await fetch(apiUrl('/api/admin/sms'), {
+      headers: authHeaders(),
+    });
+    return parseJsonOrThrow<SmsOverviewResponse>(res);
+  },
+
+  async saveSmsSettings(patch: Partial<SmsReminderSettings>): Promise<SmsReminderSettings> {
+    const res = await fetch(apiUrl('/api/admin/sms/settings'), {
+      method: 'PUT',
+      headers: authHeaders(),
+      body: JSON.stringify(patch),
+    });
+    return parseJsonOrThrow<SmsReminderSettings>(res);
+  },
+
+  async sendSmsReminder(reservationId: string, message?: string): Promise<SmsReminderLog> {
+    const res = await fetch(apiUrl(`/api/admin/sms/send/${encodeURIComponent(reservationId)}`), {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify(message ? { message } : {}),
+    });
+    return parseJsonOrThrow<SmsReminderLog>(res);
+  },
+
+  async runSmsReminderCheck(): Promise<{
+    providerConfigured: boolean;
+    enabled: boolean;
+    checkedAt: string;
+    sent: number;
+    failed: number;
+    skipped: number;
+  }> {
+    const res = await fetch(apiUrl('/api/admin/sms/run-check'), {
+      method: 'POST',
+      headers: authHeaders(),
+    });
+    return parseJsonOrThrow(res);
   },
 };

@@ -144,7 +144,7 @@ function resolveEffectiveVehicleStatus(
     (r) =>
       r.status !== 'Cancelada' &&
       r.status !== 'Completada' &&
-      (r.vehicleId === vehicleId || (r.auto && r.auto === vehicleName)) &&
+      (r.vehicleId ? r.vehicleId === vehicleId : Boolean(r.auto && r.auto === vehicleName)) &&
       (r.status === 'En Curso' || (r.inicio <= todayYmd && r.fin >= todayYmd))
   );
   if (hasActiveRentalToday) {
@@ -414,6 +414,8 @@ export const dbStore = {
     return getSupabaseClient() !== null;
   },
 
+  _fleetCatalogSynced: false,
+
   async ensureSeededSupabase(supabase: SupabaseClient): Promise<void> {
     const { data, error } = await supabase
       .from('vehicles')
@@ -429,6 +431,69 @@ export const dbStore = {
       if (insertErr) {
         throw new Error(`Supabase seed failed: ${formatSupabaseError(insertErr)}`);
       }
+      this._fleetCatalogSynced = true;
+      return;
+    }
+
+    if (this._fleetCatalogSynced) return;
+    this._fleetCatalogSynced = true;
+
+    try {
+      const flag = await supabase
+        .from('app_settings')
+        .select('value')
+        .eq('key', 'fleet_vitz3_standard_ext_v1')
+        .maybeSingle();
+      if (flag.data?.value) return;
+
+      const { data: existingRows } = await supabase
+        .from('vehicles')
+        .select('id, nombre, placa, img');
+
+      const seedById = new Map(INITIAL_FLEET.map((v) => [v.id, v]));
+      for (const row of existingRows || []) {
+        const seed = seedById.get(String(row.id));
+        if (!seed) continue;
+
+        const updates: Record<string, unknown> = {};
+        const imgStr = String(row.img || '').toLowerCase();
+        if (
+          !imgStr ||
+          imgStr.includes('i.ibb.co/') ||
+          /\/vehicles\/(tucson|vitz|vitz-rs|voxy)\.png$/i.test(imgStr)
+        ) {
+          updates.img = seed.img;
+        }
+
+        if (
+          String(row.id) === '3' &&
+          String(row.placa || '').toUpperCase() === 'AAOR725' &&
+          /\brs\b/i.test(String(row.nombre || ''))
+        ) {
+          updates.nombre = seed.nombre;
+          updates.transmision = seed.transmision;
+          updates.consumo = seed.consumo;
+          updates.motor = seed.motor;
+          updates.traccion = seed.traccion;
+          updates.potencia = seed.potencia || null;
+          updates.seguridad = seed.seguridad || [];
+          updates.dimensiones = seed.dimensiones || null;
+          updates.notas_mecanicas = seed.notasMecanicas || '';
+        }
+
+        if (Object.keys(updates).length > 0) {
+          await supabase.from('vehicles').update(updates).eq('id', row.id);
+        }
+      }
+
+      await supabase
+        .from('app_settings')
+        .upsert(
+          { key: 'fleet_vitz3_standard_ext_v1', value: { appliedAt: new Date().toISOString() }, updated_at: new Date().toISOString() },
+          { onConflict: 'key' }
+        );
+    } catch {
+      this._fleetCatalogSynced = false;
     }
   },
 

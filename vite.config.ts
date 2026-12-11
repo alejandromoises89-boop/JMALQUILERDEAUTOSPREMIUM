@@ -129,7 +129,6 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks: {
-          three: ['three'],
           recharts: ['recharts'],
           jspdf: ['jspdf'],
           xlsx: ['xlsx'],

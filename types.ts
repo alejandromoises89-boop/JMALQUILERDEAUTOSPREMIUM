@@ -187,3 +187,59 @@ export interface ExchangeRates {
   PYG: number;
   USD: number;
 }
+
+export interface SmsReminderSettings {
+  enabled: boolean;
+  hoursBefore: number;
+  defaultCountryCode: string;
+  template: string;
+  updatedAt?: string;
+}
+
+export type SmsDeliveryStatus = 'sent' | 'failed';
+export type SmsTriggerType = 'auto' | 'manual';
+
+export interface SmsReminderLog {
+  id: string;
+  reservationId: string;
+  pickupKey: string;
+  cliente: string;
+  phone: string;
+  auto: string;
+  inicio: string;
+  horaInicio: string;
+  message: string;
+  status: SmsDeliveryStatus;
+  trigger: SmsTriggerType;
+  providerMessageId?: string;
+  errorMessage?: string;
+  sentAt: string;
+}
+
+export interface SmsUpcomingPickup {
+  reservationId: string;
+  cliente: string;
+  phoneRaw: string;
+  phoneE164: string | null;
+  auto: string;
+  placa: string;
+  inicio: string;
+  horaInicio: string;
+  pickupKey: string;
+  status: ReservationStatus;
+  hoursUntilPickup: number;
+  inWindow: boolean;
+  previewMessage: string;
+  reminderSent: boolean;
+  lastLog?: SmsReminderLog | null;
+}
+
+export interface SmsOverviewResponse {
+  providerConfigured: boolean;
+  fromNumberMasked: string | null;
+  settings: SmsReminderSettings;
+  upcoming: SmsUpcomingPickup[];
+  logs: SmsReminderLog[];
+  lastCheckAt: string | null;
+}
+

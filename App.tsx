@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Award,
-  Box,
   Car,
   ChevronRight,
   Clock,
@@ -10,12 +9,13 @@ import {
   Fuel,
   Gauge,
   KeyRound,
-  LayoutGrid,
   MapPin,
   Menu,
   MessageCircle,
+  Moon,
   PhoneCall,
   ShieldCheck,
+  Sun,
   Users,
   X,
 } from 'lucide-react';
@@ -23,7 +23,7 @@ import { AdminDashboard } from './components/AdminDashboard';
 import { BookingModal } from './components/BookingModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PWAInstallButton } from './components/PWAInstallButton';
-import { Showroom3DModal, ShowroomViewMode } from './components/Showroom3DModal';
+import { Showroom3DModal } from './components/Showroom3DModal';
 import { SmartVehicleImage } from './components/SmartVehicleImage';
 import { VehicleCard } from './components/VehicleCard';
 import {
@@ -33,13 +33,20 @@ import {
   EXCESS_KM_LIMIT_PER_DAY,
   FEE_WASHING_BRL,
 } from './constants';
+import { useTheme } from './hooks/useTheme';
 import { apiService } from './services/apiService';
 import { currencyService } from './services/currencyService';
 import { AppData, ExchangeRates, PublicCatalogData, Tab, Vehicle } from './types';
 import { findRangeConflict, getTodayYmd } from './utils/dateUtils';
-import { getLocalLogoFallback } from './utils/vehicleImages';
+import {
+  getLocalLogoFallback,
+  getVehicleExteriorPhoto,
+  isAngleVerifiedReal,
+  VehiclePhotoAngle,
+} from './utils/vehicleImages';
 
 const App: React.FC = () => {
+  const { isDark, toggleTheme } = useTheme();
   const [activeTab, setActiveTab] = useState<Tab>(Tab.RESERVATIONS);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -54,10 +61,9 @@ const App: React.FC = () => {
   const [filterEnd, setFilterEnd] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<'TODOS' | 'SUV_VAN' | 'COMPACT'>('TODOS');
   const [passengerFilter, setPassengerFilter] = useState<'TODOS' | '5' | '7'>('TODOS');
-  const [catalogView, setCatalogView] = useState<'LIST' | '3D'>('LIST');
-  const [showroomModal, setShowroomModal] = useState<{
+  const [cabinModalState, setCabinModalState] = useState<{
     vehicleId: string;
-    mode: ShowroomViewMode;
+    angle: VehiclePhotoAngle;
   } | null>(null);
 
   // Booking modal state
@@ -197,10 +203,10 @@ const App: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#FDFCFB] text-[#181214]">
-      {/* TOP BAR CONTRACT: 3 Zones (Wordmark — 4 Links — 1 Primary CTA) */}
+    <div className="min-h-screen flex flex-col bg-[#FDFCFB] dark:bg-[#0C090A] text-[#181214] dark:text-[#F7F2EB] transition-colors duration-300">
+      {/* TOP BAR CONTRACT: 3 Zones (Wordmark — 4 Links — Actions) */}
       <header className="sticky top-0 z-50 glass-header text-white">
-        <div className="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between gap-8">
+        <div className="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between gap-6">
           {/* Zone 1: Single-line Brand Wordmark */}
           <button
             type="button"
@@ -235,15 +241,26 @@ const App: React.FC = () => {
             ))}
           </nav>
 
-          {/* Zone 3: Install App + Primary Action */}
-          <div className="flex items-center gap-2.5 shrink-0">
+          {/* Zone 3: Theme Switch + Install App + Primary Action */}
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label={isDark ? 'Cambiar a tema claro clásico' : 'Cambiar a tema oscuro dorado'}
+              title={isDark ? 'Cambiar a Claro Clásico' : 'Cambiar a Oscuro Dorado'}
+              className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg border border-white/20 dark:border-[#D4AF37]/45 text-white/90 dark:text-[#F3D87B] hover:bg-white/10 dark:hover:bg-[#D4AF37]/15 text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+            >
+              {isDark ? <Sun size={14} className="text-[#D4AF37]" /> : <Moon size={14} />}
+              <span className="hidden lg:inline">{isDark ? 'Claro' : 'Oscuro'}</span>
+            </button>
+
             <PWAInstallButton variant="header" />
 
             {activeTab === Tab.ADMIN ? (
               <button
                 type="button"
                 onClick={() => navigateTo(Tab.RESERVATIONS)}
-                className="hidden sm:inline-flex px-4 py-2 rounded-lg bg-[#D4AF37] text-[#181214] text-xs font-bold hover:bg-[#c5a12d] transition-colors whitespace-nowrap shrink-0"
+                className="hidden sm:inline-flex px-4 py-2 rounded-lg bg-[#D4AF37] text-[#140F10] text-xs font-bold hover:bg-[#e2c258] transition-colors whitespace-nowrap shrink-0"
               >
                 Ver Catálogo
               </button>
@@ -258,7 +275,7 @@ const App: React.FC = () => {
                     document.getElementById('catalog')?.scrollIntoView({ behavior: 'smooth' });
                   }, 80);
                 }}
-                className="hidden sm:inline-flex px-4 py-2 rounded-lg bg-[#D4AF37] text-[#181214] text-xs font-bold hover:bg-[#c5a12d] transition-colors whitespace-nowrap shrink-0"
+                className="hidden sm:inline-flex px-4 py-2 rounded-lg bg-[#D4AF37] text-[#140F10] text-xs font-bold hover:bg-[#e2c258] transition-colors whitespace-nowrap shrink-0"
               >
                 Reservar Unidad
               </button>
@@ -277,7 +294,7 @@ const App: React.FC = () => {
 
         {/* Mobile Drawer */}
         {mobileMenuOpen && (
-          <div className="md:hidden border-t border-white/15 bg-[#42000B] px-6 py-4 flex flex-col gap-3 text-sm">
+          <div className="md:hidden border-t border-white/15 dark:border-[#D4AF37]/20 bg-[#42000B] dark:bg-[#140E10] px-6 py-4 flex flex-col gap-3 text-sm">
             {[
               { id: Tab.RESERVATIONS, label: 'Flota Disponible' },
               { id: Tab.POLICIES, label: 'Tarifas y Reglas' },
@@ -295,7 +312,15 @@ const App: React.FC = () => {
                 {item.label}
               </button>
             ))}
-            <div className="pt-2 border-t border-white/10">
+            <div className="pt-2 border-t border-white/10 space-y-2">
+              <button
+                type="button"
+                onClick={toggleTheme}
+                className="w-full flex items-center justify-between px-3 py-2.5 rounded-lg border border-white/20 dark:border-[#D4AF37]/40 text-white dark:text-[#F3D87B] text-xs font-semibold hover:bg-white/10"
+              >
+                <span>Tema: {isDark ? 'Oscuro Dorado' : 'Claro Clásico'}</span>
+                {isDark ? <Sun size={14} className="text-[#D4AF37]" /> : <Moon size={14} />}
+              </button>
               <PWAInstallButton variant="drawer" onAction={() => setMobileMenuOpen(false)} />
             </div>
           </div>
@@ -308,16 +333,20 @@ const App: React.FC = () => {
         {activeTab === Tab.RESERVATIONS && (
           <div className="animate-fadeIn">
             {/* Hero Section */}
-            <section className="bg-gradient-to-br from-[#600010] to-[#42000B] text-white">
-              <div className="max-w-7xl mx-auto px-6 py-16 lg:py-24 grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
+            <section className="bg-gradient-to-br from-[#600010] to-[#42000B] dark:from-[#1B1014] dark:via-[#120C0E] dark:to-[#0C090A] text-white dark:border-b dark:border-[#D4AF37]/20 relative overflow-hidden">
+              <div
+                aria-hidden="true"
+                className="hidden dark:block absolute inset-0 bg-[radial-gradient(ellipse_at_72%_48%,rgba(212,175,55,0.14),transparent_60%)] pointer-events-none"
+              />
+              <div className="relative max-w-7xl mx-auto px-6 py-16 lg:py-24 grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
                 <div className="lg:col-span-6 space-y-6">
                   <p className="text-xs font-semibold tracking-wider uppercase text-[#D4AF37]">
                     Ciudad del Este · Triple Frontera MERCOSUR
                   </p>
-                  <h1 className="text-4xl sm:text-5xl lg:text-6xl font-bold luxury-title leading-[1.08] text-white">
+                  <h1 className="text-4xl sm:text-5xl lg:text-6xl font-bold luxury-title leading-[1.08] text-white dark:text-[#FAF5ED]">
                     Movilidad ejecutiva sin contratiempos.
                   </h1>
-                  <p className="text-base sm:text-lg text-white/80 max-w-xl leading-relaxed">
+                  <p className="text-base sm:text-lg text-white/80 dark:text-[#CEC3BF] max-w-xl leading-relaxed">
                     Flota propia con inspección mecánica al día, bloqueo instantáneo de fechas sin
                     cruces y tarifas preferenciales para clientes fijos.
                   </p>
@@ -327,7 +356,7 @@ const App: React.FC = () => {
                       onClick={() =>
                         document.getElementById('catalog')?.scrollIntoView({ behavior: 'smooth' })
                       }
-                      className="px-6 py-3.5 rounded-xl bg-[#D4AF37] text-[#181214] font-bold text-sm hover:bg-[#c5a12d] transition-colors inline-flex items-center gap-2 whitespace-nowrap"
+                      className="px-6 py-3.5 rounded-xl bg-[#D4AF37] text-[#140F10] font-bold text-sm hover:bg-[#e2c258] transition-colors inline-flex items-center gap-2 whitespace-nowrap"
                     >
                       Explorar flota disponible <ChevronRight size={16} />
                     </button>
@@ -335,7 +364,7 @@ const App: React.FC = () => {
                       href={`https://wa.me/${CORPORATE_WA}`}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="px-5 py-3.5 rounded-xl border border-white/25 text-white text-sm font-semibold hover:bg-white/10 transition-colors inline-flex items-center gap-2 whitespace-nowrap"
+                      className="px-5 py-3.5 rounded-xl border border-white/25 dark:border-[#D4AF37]/40 text-white dark:text-[#F5EFE6] text-sm font-semibold hover:bg-white/10 dark:hover:bg-[#D4AF37]/10 transition-colors inline-flex items-center gap-2 whitespace-nowrap"
                     >
                       <MessageCircle size={16} /> Atención directa
                     </a>
@@ -343,42 +372,86 @@ const App: React.FC = () => {
                 </div>
 
                 <div className="lg:col-span-6 flex items-center justify-center">
-                  <SmartVehicleImage
-                    src="https://i.ibb.co/rGJHxvbm/Tucson-sin-fondo.png"
-                    alt="Hyundai Tucson JM Alquiler"
-                    vehicleId="1"
-                    vehicleName="Hyundai Tucson 2012"
-                    className="w-full max-w-xl object-contain drop-shadow-[0_28px_36px_rgba(0,0,0,0.45)]"
-                  />
+                  {(() => {
+                    const heroVehicle = catalog?.fleet[0];
+                    const heroSrc = heroVehicle
+                      ? getVehicleExteriorPhoto(heroVehicle)
+                      : `${import.meta.env.BASE_URL || './'}vehicles/tucson-ext.jpg`;
+                    const heroVerified = heroVehicle
+                      ? isAngleVerifiedReal(heroVehicle, 'exterior')
+                      : false;
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (heroVehicle) {
+                            setCabinModalState({ vehicleId: heroVehicle.id, angle: 'exterior' });
+                          }
+                        }}
+                        aria-label={`Ver galería de ${heroVehicle?.nombre || 'Hyundai Tucson 2012'}`}
+                        className="group relative w-full max-w-2xl aspect-[16/10] rounded-2xl overflow-hidden border border-white/20 dark:border-[#D4AF37]/35 bg-[#1B1316] shadow-[0_28px_60px_rgba(0,0,0,0.48)] text-left cursor-zoom-in"
+                      >
+                        <SmartVehicleImage
+                          src={heroSrc}
+                          alt={
+                            heroVehicle
+                              ? `${heroVehicle.nombre} ${heroVehicle.color}`
+                              : 'Hyundai Tucson 2012 Blanco Marfil'
+                          }
+                          vehicleId={heroVehicle?.id || '1'}
+                          vehicleName={heroVehicle?.nombre || 'Hyundai Tucson 2012'}
+                          vehicleColor={heroVehicle?.color || 'Blanco Marfil'}
+                          className="w-full h-full object-cover object-center transition-transform duration-700 ease-out group-hover:scale-[1.03]"
+                        />
+                        <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/35 to-transparent px-5 pt-10 pb-3.5 flex flex-wrap items-end justify-between gap-2 text-xs">
+                          <span className="font-semibold text-white">
+                            {heroVehicle?.nombre || 'Hyundai Tucson 2012'} ·{' '}
+                            <span className="text-white/80 font-normal">
+                              {heroVehicle?.color || 'Blanco Marfil'}
+                            </span>
+                          </span>
+                          <span className="text-[11px] text-[#F0D372]/95">
+                            {heroVerified ? 'Foto real verificada' : 'Imagen referencial del modelo'}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })()}
                 </div>
               </div>
             </section>
 
             {/* 4-Column Operational Summary Strip */}
-            <section className="bg-[#F6F3EE] border-y border-[#E5DDD8]">
+            <section className="bg-[#F6F3EE] dark:bg-[#140F11] border-y border-[#E5DDD8] dark:border-[#2A2024]">
               <div className="max-w-7xl mx-auto px-6 py-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6 text-xs">
                 <div>
-                  <p className="text-neutral-500 mb-0.5">Tipo de cambio referencial</p>
-                  <p className="font-mono font-bold text-sm text-[#181214] tabular-nums">
+                  <p className="text-neutral-500 dark:text-[#9A8E91] mb-0.5">
+                    Tipo de cambio referencial
+                  </p>
+                  <p className="font-mono font-bold text-sm text-[#181214] dark:text-[#F3D87B] tabular-nums">
                     1 BRL = Gs. {rates.PYG.toLocaleString('es-PY')} · USD {rates.USD.toFixed(2)}
                   </p>
                 </div>
                 <div>
-                  <p className="text-neutral-500 mb-0.5">Disponibilidad de flota</p>
-                  <p className="font-semibold text-sm text-[#181214] tabular-nums">
+                  <p className="text-neutral-500 dark:text-[#9A8E91] mb-0.5">
+                    Disponibilidad de flota
+                  </p>
+                  <p className="font-semibold text-sm text-[#181214] dark:text-[#F5EFE6] tabular-nums">
                     {operationalCount} de {catalog?.fleet.length || 4} disponibles hoy
                     {rentedCount > 0 ? ` · ${rentedCount} alquilada(s)` : ''}
                   </p>
                 </div>
                 <div>
-                  <p className="text-neutral-500 mb-0.5">Cobertura y respaldo</p>
-                  <p className="font-semibold text-sm text-[#181214]">
+                  <p className="text-neutral-500 dark:text-[#9A8E91] mb-0.5">
+                    Cobertura y respaldo
+                  </p>
+                  <p className="font-semibold text-sm text-[#181214] dark:text-[#F5EFE6]">
                     Paraguay y MERCOSUR · Seguro + GPS
                   </p>
                 </div>
                 <div>
-                  <p className="text-neutral-500 mb-0.5">Horario de entregas</p>
-                  <p className="font-semibold text-sm text-[#181214]">
+                  <p className="text-neutral-500 dark:text-[#9A8E91] mb-0.5">Horario de entregas</p>
+                  <p className="font-semibold text-sm text-[#181214] dark:text-[#F5EFE6]">
                     Lun–Vie 08:00–17:00 · Sáb–Dom 08:00–12:00
                   </p>
                 </div>
@@ -387,20 +460,21 @@ const App: React.FC = () => {
 
             {/* Catalog & Conflict-Free Date Search */}
             <section id="catalog" className="max-w-7xl mx-auto px-6 py-16 space-y-8">
-              <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 border-b border-[#E5DDD8] pb-6">
+              <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 border-b border-[#E5DDD8] dark:border-[#2A2024] pb-6">
                 <div>
-                  <h2 className="text-3xl font-bold luxury-title text-[#181214]">
+                  <h2 className="text-3xl font-bold luxury-title text-[#181214] dark:text-[#F7F2EB]">
                     Catálogo de Unidades
                   </h2>
-                  <p className="text-sm text-neutral-500 mt-1">
-                    Verifica disponibilidad real día por día o filtra por tu rango de viaje.
+                  <p className="text-sm text-neutral-500 dark:text-[#A99EA1] mt-1">
+                    Verifica disponibilidad real día por día, inspecciona exterior, cabina y maletero
+                    o filtra por tus fechas de viaje.
                   </p>
                 </div>
 
                 {/* Date, Passenger & Category Filter Bar */}
                 <div className="flex flex-wrap items-end gap-3">
                   <div>
-                    <label className="block text-[11px] font-medium text-neutral-500 mb-1">
+                    <label className="block text-[11px] font-medium text-neutral-500 dark:text-[#9A8E91] mb-1">
                       Retiro
                     </label>
                     <input
@@ -412,11 +486,11 @@ const App: React.FC = () => {
                         setFilterStart(val);
                         if (filterEnd && val > filterEnd) setFilterEnd(val);
                       }}
-                      className="px-3 py-2 rounded-xl border border-[#DFD6D0] bg-white text-xs font-mono"
+                      className="px-3 py-2 rounded-xl border border-[#DFD6D0] dark:border-[#362B2E] bg-white dark:bg-[#151012] text-[#181214] dark:text-[#F5EFE6] text-xs font-mono dark:[color-scheme:dark] focus:outline-none focus:border-[#600010] dark:focus:border-[#D4AF37]"
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-medium text-neutral-500 mb-1">
+                    <label className="block text-[11px] font-medium text-neutral-500 dark:text-[#9A8E91] mb-1">
                       Devolución
                     </label>
                     <input
@@ -424,7 +498,7 @@ const App: React.FC = () => {
                       min={filterStart || todayYmd}
                       value={filterEnd}
                       onChange={(e) => setFilterEnd(e.target.value)}
-                      className="px-3 py-2 rounded-xl border border-[#DFD6D0] bg-white text-xs font-mono"
+                      className="px-3 py-2 rounded-xl border border-[#DFD6D0] dark:border-[#362B2E] bg-white dark:bg-[#151012] text-[#181214] dark:text-[#F5EFE6] text-xs font-mono dark:[color-scheme:dark] focus:outline-none focus:border-[#600010] dark:focus:border-[#D4AF37]"
                     />
                   </div>
                   {(filterStart || filterEnd) && (
@@ -434,7 +508,7 @@ const App: React.FC = () => {
                         setFilterStart('');
                         setFilterEnd('');
                       }}
-                      className="px-3 py-2 rounded-xl border border-[#DFD6D0] text-xs font-semibold text-neutral-600 hover:bg-[#F6F3EE]"
+                      className="px-3 py-2 rounded-xl border border-[#DFD6D0] dark:border-[#362B2E] text-xs font-semibold text-neutral-600 dark:text-[#D4C9C5] hover:bg-[#F6F3EE] dark:hover:bg-[#1F171A] whitespace-nowrap"
                     >
                       Limpiar fechas
                     </button>
@@ -442,12 +516,12 @@ const App: React.FC = () => {
 
                   {/* Quick Passenger Filter (5 plazas / 7 plazas) */}
                   <div
-                    className="flex items-center gap-1 p-1 bg-[#F6F3EE] rounded-xl border border-[#E5DDD8]"
+                    className="flex items-center gap-1 p-1 bg-[#F6F3EE] dark:bg-[#151012] rounded-xl border border-[#E5DDD8] dark:border-[#2D2326]"
                     role="group"
                     aria-label="Filtrar por pasajeros"
                   >
-                    <span className="pl-2 pr-1 text-[11px] text-neutral-500 flex items-center gap-1">
-                      <Users size={13} className="text-[#600010]" />
+                    <span className="pl-2 pr-1 text-[11px] text-neutral-500 dark:text-[#9A8E91] flex items-center gap-1">
+                      <Users size={13} className="text-[#600010] dark:text-[#D4AF37]" />
                     </span>
                     {[
                       { id: 'TODOS', label: 'Todas' },
@@ -460,8 +534,8 @@ const App: React.FC = () => {
                         onClick={() => setPassengerFilter(pax.id as 'TODOS' | '5' | '7')}
                         className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all duration-200 whitespace-nowrap ${
                           passengerFilter === pax.id
-                            ? 'bg-[#D4AF37] text-[#181214] shadow-sm'
-                            : 'text-neutral-600 hover:text-neutral-900'
+                            ? 'bg-[#D4AF37] text-[#140F10] shadow-sm'
+                            : 'text-neutral-600 dark:text-[#BDB2B5] hover:text-neutral-900 dark:hover:text-[#F7F2EB]'
                         }`}
                       >
                         {pax.label}
@@ -470,7 +544,7 @@ const App: React.FC = () => {
                   </div>
 
                   {/* Category Filter */}
-                  <div className="flex items-center gap-1 p-1 bg-[#F6F3EE] rounded-xl border border-[#E5DDD8]">
+                  <div className="flex items-center gap-1 p-1 bg-[#F6F3EE] dark:bg-[#151012] rounded-xl border border-[#E5DDD8] dark:border-[#2D2326]">
                     {[
                       { id: 'TODOS', label: 'Todas' },
                       { id: 'SUV_VAN', label: 'SUV y Van' },
@@ -482,61 +556,35 @@ const App: React.FC = () => {
                         onClick={() => setCategoryFilter(cat.id as 'TODOS' | 'SUV_VAN' | 'COMPACT')}
                         className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
                           categoryFilter === cat.id
-                            ? 'bg-[#600010] text-white'
-                            : 'text-neutral-600 hover:text-neutral-900'
+                            ? 'bg-[#600010] text-white dark:bg-[#D4AF37] dark:text-[#140F10]'
+                            : 'text-neutral-600 dark:text-[#BDB2B5] hover:text-neutral-900 dark:hover:text-[#F7F2EB]'
                         }`}
                       >
                         {cat.label}
                       </button>
                     ))}
                   </div>
-
-                  {/* Dealership 3D / List Switcher */}
-                  <div className="flex items-center gap-1 p-1 bg-[#181214] rounded-xl border border-[#2d2124]">
-                    <button
-                      type="button"
-                      onClick={() => setCatalogView('LIST')}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-                        catalogView === 'LIST'
-                          ? 'bg-white text-[#181214]'
-                          : 'text-white/75 hover:text-white'
-                      }`}
-                    >
-                      <LayoutGrid size={13} /> Catálogo
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setCatalogView('3D')}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-                        catalogView === '3D'
-                          ? 'bg-[#D4AF37] text-[#181214]'
-                          : 'text-[#D4AF37] hover:bg-white/10'
-                      }`}
-                    >
-                      <Box size={13} /> Showroom 3D 360°
-                    </button>
-                  </div>
                 </div>
               </div>
 
               {loadingCatalog ? (
-                <div className="py-16 text-center text-sm text-neutral-500">
+                <div className="py-16 text-center text-sm text-neutral-500 dark:text-[#A99EA1]">
                   Cargando disponibilidad actualizada de la flota...
                 </div>
               ) : catalogError ? (
-                <div className="p-6 rounded-2xl bg-red-50 border border-red-200 text-sm text-red-800 flex items-center justify-between">
+                <div className="p-6 rounded-2xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-sm text-red-800 dark:text-red-300 flex items-center justify-between gap-4">
                   <span>{catalogError}</span>
                   <button
                     type="button"
                     onClick={loadCatalog}
-                    className="px-4 py-2 rounded-lg bg-[#600010] text-white text-xs font-semibold"
+                    className="px-4 py-2 rounded-lg bg-[#600010] dark:bg-[#D4AF37] text-white dark:text-[#140F10] text-xs font-semibold whitespace-nowrap"
                   >
                     Reintentar
                   </button>
                 </div>
               ) : filteredFleet.length === 0 ? (
-                <div className="p-10 rounded-2xl bg-[#FAF8F6] border border-[#E5DDD8] text-center space-y-3">
-                  <p className="text-base font-semibold text-[#181214]">
+                <div className="p-10 rounded-2xl bg-[#FAF8F6] dark:bg-[#151012] border border-[#E5DDD8] dark:border-[#2D2326] text-center space-y-3">
+                  <p className="text-base font-semibold text-[#181214] dark:text-[#F7F2EB]">
                     No hay unidades que coincidan con el filtro actual.
                   </p>
                   <button
@@ -545,33 +593,16 @@ const App: React.FC = () => {
                       setCategoryFilter('TODOS');
                       setPassengerFilter('TODOS');
                     }}
-                    className="px-4 py-2 rounded-xl bg-[#600010] text-white text-xs font-semibold hover:bg-[#42000B]"
+                    className="px-4 py-2 rounded-xl bg-[#600010] dark:bg-[#D4AF37] text-white dark:text-[#140F10] text-xs font-semibold hover:bg-[#42000B] dark:hover:bg-[#e2c258]"
                   >
                     Mostrar toda la flota
                   </button>
                 </div>
-              ) : catalogView === '3D' ? (
-                <div className="space-y-4 animate-fadeIn">
-                  <Showroom3DModal
-                    embedded
-                    vehicles={filteredFleet}
-                    initialVehicleId={filteredFleet[0]?.id}
-                    initialMode="exterior"
-                    rates={rates}
-                    onSelectVehicleForBooking={(selectedVehicle) =>
-                      setBookingContext({
-                        vehicle: selectedVehicle,
-                        start: filterStart || undefined,
-                        end: filterEnd || undefined,
-                      })
-                    }
-                  />
-                </div>
               ) : (
                 <div className="space-y-10">
                   {filteredFleet.map((vehicle) => {
-                    const vehicleRanges = (catalog?.occupiedRanges || []).filter(
-                      (r) => r.vehicleId === vehicle.id || r.auto === vehicle.nombre
+                    const vehicleRanges = (catalog?.occupiedRanges || []).filter((r) =>
+                      r.vehicleId ? r.vehicleId === vehicle.id : r.auto === vehicle.nombre
                     );
                     const hasFilterConflict =
                       filterStart && filterEnd
@@ -586,8 +617,8 @@ const App: React.FC = () => {
                         occupiedRanges={vehicleRanges}
                         filterStart={filterStart}
                         filterEnd={filterEnd}
-                        onOpen3D={(selectedVehicle, mode) =>
-                          setShowroomModal({ vehicleId: selectedVehicle.id, mode })
+                        onOpenCabin={(selectedVehicle, angle = 'front') =>
+                          setCabinModalState({ vehicleId: selectedVehicle.id, angle })
                         }
                         onSelect={(selectedVehicle, start, end) =>
                           setBookingContext({
@@ -609,12 +640,12 @@ const App: React.FC = () => {
         {activeTab === Tab.POLICIES && (
           <section className="max-w-6xl mx-auto px-6 py-14 space-y-10 animate-fadeIn">
             <div className="max-w-2xl">
-              <h2 className="text-4xl font-bold luxury-title text-[#181214]">
+              <h2 className="text-4xl font-bold luxury-title text-[#181214] dark:text-[#F7F2EB]">
                 Condiciones Financieras y Técnicas del Alquiler
               </h2>
-              <p className="text-base text-neutral-600 mt-3 leading-relaxed">
-                Transparencia total antes de firmar. Conoce qué incluye cada tarifa diaria, cómo funciona
-                la garantía y los cuidados mecánicos de la unidad.
+              <p className="text-base text-neutral-600 dark:text-[#C7BCB8] mt-3 leading-relaxed">
+                Transparencia total antes de firmar. Conoce qué incluye cada tarifa diaria, cómo
+                funciona la garantía y los cuidados mecánicos de la unidad.
               </p>
             </div>
 
@@ -653,12 +684,19 @@ const App: React.FC = () => {
                   body: 'Cada vehículo cuenta con seguimiento de odómetro, service preventivo programado, rastreo satelital 24/7 y autorización de circulación en Paraguay y MERCOSUR.',
                 },
               ].map((card, i) => (
-                <div key={i} className="bg-white border border-[#E5DDD8] rounded-2xl p-6 space-y-3">
-                  <div className="w-10 h-10 rounded-xl bg-[#F6F3EE] text-[#600010] flex items-center justify-center">
+                <div
+                  key={i}
+                  className="bg-white dark:bg-[#151012] border border-[#E5DDD8] dark:border-[#2D2326] rounded-2xl p-6 space-y-3"
+                >
+                  <div className="w-10 h-10 rounded-xl bg-[#F6F3EE] dark:bg-[#22191C] text-[#600010] dark:text-[#D4AF37] flex items-center justify-center">
                     <card.icon size={20} />
                   </div>
-                  <h3 className="text-lg font-bold luxury-title text-[#181214]">{card.title}</h3>
-                  <p className="text-sm text-neutral-600 leading-relaxed">{card.body}</p>
+                  <h3 className="text-lg font-bold luxury-title text-[#181214] dark:text-[#F7F2EB]">
+                    {card.title}
+                  </h3>
+                  <p className="text-sm text-neutral-600 dark:text-[#BFB4B0] leading-relaxed">
+                    {card.body}
+                  </p>
                 </div>
               ))}
             </div>
@@ -671,10 +709,10 @@ const App: React.FC = () => {
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-12 items-center">
               <div className="space-y-8">
                 <div>
-                  <h2 className="text-4xl font-bold luxury-title text-[#181214]">
+                  <h2 className="text-4xl font-bold luxury-title text-[#181214] dark:text-[#F7F2EB]">
                     Sede Central Ciudad del Este
                   </h2>
-                  <p className="text-base text-neutral-600 mt-3 leading-relaxed">
+                  <p className="text-base text-neutral-600 dark:text-[#C7BCB8] mt-3 leading-relaxed">
                     Ubicados estratégicamente en la Triple Frontera para entregas ágiles a viajeros
                     corporativos y particulares.
                   </p>
@@ -700,14 +738,16 @@ const App: React.FC = () => {
                   ].map((item, idx) => (
                     <div
                       key={idx}
-                      className="flex items-start gap-4 p-5 bg-white rounded-2xl border border-[#E5DDD8]"
+                      className="flex items-start gap-4 p-5 bg-white dark:bg-[#151012] rounded-2xl border border-[#E5DDD8] dark:border-[#2D2326]"
                     >
-                      <div className="w-11 h-11 rounded-xl bg-[#F6F3EE] text-[#600010] flex items-center justify-center shrink-0">
+                      <div className="w-11 h-11 rounded-xl bg-[#F6F3EE] dark:bg-[#22191C] text-[#600010] dark:text-[#D4AF37] flex items-center justify-center shrink-0">
                         <item.icon size={20} />
                       </div>
                       <div>
-                        <p className="text-xs text-neutral-500">{item.label}</p>
-                        <p className="text-sm font-semibold text-neutral-900 mt-0.5">{item.val}</p>
+                        <p className="text-xs text-neutral-500 dark:text-[#9A8E91]">{item.label}</p>
+                        <p className="text-sm font-semibold text-neutral-900 dark:text-[#F5EFE6] mt-0.5">
+                          {item.val}
+                        </p>
                       </div>
                     </div>
                   ))}
@@ -717,13 +757,13 @@ const App: React.FC = () => {
                   href={`https://wa.me/${CORPORATE_WA}`}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-2 px-6 py-3.5 rounded-xl bg-[#600010] text-white text-sm font-semibold hover:bg-[#42000B] transition-colors"
+                  className="inline-flex items-center gap-2 px-6 py-3.5 rounded-xl bg-[#600010] dark:bg-[#D4AF37] text-white dark:text-[#140F10] text-sm font-semibold hover:bg-[#42000B] dark:hover:bg-[#e2c258] transition-colors"
                 >
                   <MessageCircle size={16} /> Coordinar retiro por WhatsApp
                 </a>
               </div>
 
-              <div className="bg-[#F6F3EE] border border-[#E5DDD8] rounded-2xl p-10 flex flex-col items-center justify-center text-center space-y-6">
+              <div className="bg-[#F6F3EE] dark:bg-[#151012] border border-[#E5DDD8] dark:border-[#2D2326] rounded-2xl p-10 flex flex-col items-center justify-center text-center space-y-6">
                 <SmartVehicleImage
                   src="https://i.ibb.co/PzsvxYrM/JM-Asociados-Logotipo-02.png"
                   alt="JM Asociados"
@@ -731,10 +771,10 @@ const App: React.FC = () => {
                   className="w-48 h-48 object-contain rounded-2xl"
                 />
                 <div className="space-y-1">
-                  <p className="text-lg font-bold luxury-title text-[#181214]">
+                  <p className="text-lg font-bold luxury-title text-[#181214] dark:text-[#F7F2EB]">
                     J&M Asociados · División Movilidad
                   </p>
-                  <p className="text-xs text-neutral-500">
+                  <p className="text-xs text-neutral-500 dark:text-[#9A8E91]">
                     Alto Paraná · Paraguay · Autorización de circulación MERCOSUR
                   </p>
                 </div>
@@ -750,6 +790,7 @@ const App: React.FC = () => {
               <AdminDashboard
                 data={adminData}
                 rates={rates}
+                isDark={isDark}
                 onRefresh={loadAdminOverview}
                 onLogout={handleLogout}
               />
@@ -757,27 +798,27 @@ const App: React.FC = () => {
               <div className="max-w-md mx-auto px-6 py-20 animate-fadeIn">
                 <form
                   onSubmit={handleAdminSubmit}
-                  className="bg-white border border-[#E5DDD8] rounded-2xl p-8 space-y-5 shadow-sm"
+                  className="bg-white dark:bg-[#151012] border border-[#E5DDD8] dark:border-[#2D2326] rounded-2xl p-8 space-y-5 shadow-sm"
                 >
-                  <div className="w-12 h-12 rounded-xl bg-[#F6F3EE] text-[#600010] flex items-center justify-center">
+                  <div className="w-12 h-12 rounded-xl bg-[#F6F3EE] dark:bg-[#22191C] text-[#600010] dark:text-[#D4AF37] flex items-center justify-center">
                     {authMode === 'unclaimed' ? <KeyRound size={22} /> : <Fingerprint size={22} />}
                   </div>
 
                   <div>
-                    <h2 className="text-2xl font-bold luxury-title text-[#181214]">
+                    <h2 className="text-2xl font-bold luxury-title text-[#181214] dark:text-[#F7F2EB]">
                       {authMode === 'unclaimed'
                         ? 'Activar PIN de Administrador'
                         : 'Acceso al Panel Ejecutivo'}
                     </h2>
-                    <p className="text-xs text-neutral-500 mt-1 leading-relaxed">
+                    <p className="text-xs text-neutral-500 dark:text-[#A99EA1] mt-1 leading-relaxed">
                       {authMode === 'unclaimed'
                         ? 'Primer acceso detectado: registra el PIN maestro (4 o más caracteres) para proteger finanzas, clientes fijos y mantenimiento.'
-                        : 'Ingresa el PIN ejecutivo para acceder a contratos, mantenimiento preventivo, clientes fijos y finanzas.'}
+                        : 'Ingresa el PIN ejecutivo para acceder a contratos, mantenimiento preventivo, clientes fijos, recordatorios SMS y finanzas.'}
                     </p>
                   </div>
 
                   {apiService.isStaticMode() && (
-                    <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-relaxed">
+                    <div className="p-3 rounded-xl bg-amber-50 dark:bg-[#231B10] border border-amber-200 dark:border-[#D4AF37]/40 text-xs text-amber-900 dark:text-[#F3DF9E] leading-relaxed">
                       Estás navegando una compilación estática sin servidor conectado. Para operar el
                       Panel Ejecutivo y reservas en Supabase, configura la variable{' '}
                       <code className="font-mono font-semibold">VITE_API_BASE_URL</code> en GitHub
@@ -786,14 +827,14 @@ const App: React.FC = () => {
                   )}
 
                   {authError && (
-                    <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-800">
+                    <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-xs text-red-800 dark:text-red-300">
                       {authError}
                     </div>
                   )}
 
                   <div className="space-y-3">
                     <div>
-                      <label className="block text-xs font-medium text-neutral-700 mb-1">
+                      <label className="block text-xs font-medium text-neutral-700 dark:text-[#D9CFD2] mb-1">
                         {authMode === 'unclaimed' ? 'Nuevo PIN de acceso' : 'PIN de administrador'}
                       </label>
                       <input
@@ -804,13 +845,13 @@ const App: React.FC = () => {
                         value={adminPassInput}
                         onChange={(e) => setAdminPassInput(e.target.value)}
                         placeholder="••••"
-                        className="w-full px-4 py-3 rounded-xl border border-[#DFD6D0] text-sm font-mono tracking-[0.25em] focus:outline-none focus:border-[#600010]"
+                        className="w-full px-4 py-3 rounded-xl border border-[#DFD6D0] dark:border-[#362B2E] bg-white dark:bg-[#120D0F] text-[#181214] dark:text-[#F7F2EB] text-sm font-mono tracking-[0.25em] focus:outline-none focus:border-[#600010] dark:focus:border-[#D4AF37]"
                       />
                     </div>
 
                     {authMode === 'unclaimed' && (
                       <div>
-                        <label className="block text-xs font-medium text-neutral-700 mb-1">
+                        <label className="block text-xs font-medium text-neutral-700 dark:text-[#D9CFD2] mb-1">
                           Confirmar PIN
                         </label>
                         <input
@@ -821,7 +862,7 @@ const App: React.FC = () => {
                           value={adminPassConfirm}
                           onChange={(e) => setAdminPassConfirm(e.target.value)}
                           placeholder="••••"
-                          className="w-full px-4 py-3 rounded-xl border border-[#DFD6D0] text-sm font-mono tracking-[0.25em] focus:outline-none focus:border-[#600010]"
+                          className="w-full px-4 py-3 rounded-xl border border-[#DFD6D0] dark:border-[#362B2E] bg-white dark:bg-[#120D0F] text-[#181214] dark:text-[#F7F2EB] text-sm font-mono tracking-[0.25em] focus:outline-none focus:border-[#600010] dark:focus:border-[#D4AF37]"
                         />
                       </div>
                     )}
@@ -830,7 +871,7 @@ const App: React.FC = () => {
                   <button
                     type="submit"
                     disabled={authLoading}
-                    className="w-full py-3 rounded-xl bg-[#600010] text-white text-sm font-semibold hover:bg-[#42000B] transition-colors disabled:opacity-60"
+                    className="w-full py-3 rounded-xl bg-[#600010] dark:bg-[#D4AF37] text-white dark:text-[#140F10] text-sm font-semibold hover:bg-[#42000B] dark:hover:bg-[#e2c258] transition-colors disabled:opacity-60"
                   >
                     {authLoading
                       ? 'Verificando...'
@@ -846,10 +887,12 @@ const App: React.FC = () => {
       </main>
 
       {/* QUIET FOOTER */}
-      <footer className="border-t border-[#E5DDD8] bg-[#F6F3EE] mt-16">
-        <div className="max-w-7xl mx-auto px-6 py-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-neutral-600">
+      <footer className="border-t border-[#E5DDD8] dark:border-[#2A2024] bg-[#F6F3EE] dark:bg-[#110C0E] mt-16">
+        <div className="max-w-7xl mx-auto px-6 py-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-neutral-600 dark:text-[#A99EA1]">
           <div className="flex items-center gap-3">
-            <span className="font-bold luxury-title text-sm text-[#600010]">JM Alquiler</span>
+            <span className="font-bold luxury-title text-sm text-[#600010] dark:text-[#D4AF37]">
+              JM Alquiler
+            </span>
             <span aria-hidden="true">·</span>
             <span>Ciudad del Este, Alto Paraná</span>
           </div>
@@ -857,7 +900,7 @@ const App: React.FC = () => {
             <button
               type="button"
               onClick={() => navigateTo(Tab.POLICIES)}
-              className="hover:text-[#600010] transition-colors"
+              className="hover:text-[#600010] dark:hover:text-[#D4AF37] transition-colors"
             >
               Condiciones y Tarifas
             </button>
@@ -865,7 +908,7 @@ const App: React.FC = () => {
               href={`https://wa.me/${CORPORATE_WA}`}
               target="_blank"
               rel="noopener noreferrer"
-              className="hover:text-[#600010] transition-colors"
+              className="hover:text-[#600010] dark:hover:text-[#D4AF37] transition-colors"
             >
               WhatsApp +{CORPORATE_WA}
             </a>
@@ -873,16 +916,16 @@ const App: React.FC = () => {
         </div>
       </footer>
 
-      {/* 3D & 360° DEALERSHIP MODAL */}
-      {showroomModal && catalog && (
+      {/* MULTI-ANGLE GALLERY MODAL (EXTERIOR + CABINA PARAGUAY LHD) */}
+      {cabinModalState && catalog && (
         <Showroom3DModal
           vehicles={catalog.fleet}
-          initialVehicleId={showroomModal.vehicleId}
-          initialMode={showroomModal.mode}
+          initialVehicleId={cabinModalState.vehicleId}
+          initialAngle={cabinModalState.angle}
           rates={rates}
-          onClose={() => setShowroomModal(null)}
+          onClose={() => setCabinModalState(null)}
           onSelectVehicleForBooking={(selectedVehicle) => {
-            setShowroomModal(null);
+            setCabinModalState(null);
             setBookingContext({
               vehicle: selectedVehicle,
               start: filterStart || undefined,
@@ -897,9 +940,10 @@ const App: React.FC = () => {
         <BookingModal
           vehicle={bookingContext.vehicle}
           rates={rates}
-          occupiedRanges={catalog.occupiedRanges.filter(
-            (r) =>
-              r.vehicleId === bookingContext.vehicle.id || r.auto === bookingContext.vehicle.nombre
+          occupiedRanges={catalog.occupiedRanges.filter((r) =>
+            r.vehicleId
+              ? r.vehicleId === bookingContext.vehicle.id
+              : r.auto === bookingContext.vehicle.nombre
           )}
           initialStart={bookingContext.start}
           initialEnd={bookingContext.end}

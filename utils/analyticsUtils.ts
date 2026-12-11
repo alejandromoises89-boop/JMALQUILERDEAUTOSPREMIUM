@@ -5,6 +5,14 @@ export interface MonthlyFleetMetric {
   label: string;
   ingresos: number;
   cobrado: number;
+  pendienteCobro: number;
+  senasReserva: number;
+  depositosTotal: number;
+  depositosRetenidos: number;
+  depositosDevueltos: number;
+  depositosAplicados: number;
+  depositosPendientes: number;
+  flujoTotalRecibido: number;
   gastos: number;
   utilidad: number;
   contratos: number;
@@ -106,6 +114,31 @@ export function computeMonthlyFleetMetrics(
     const monthRes = activeReservations.filter((r) => r.inicio.slice(0, 7) === ym);
     const ingresos = Math.round(monthRes.reduce((acc, r) => acc + Number(r.total || 0), 0));
     const cobrado = Math.round(monthRes.reduce((acc, r) => acc + Number(r.pagado || 0), 0));
+    const pendienteCobro = Math.max(0, ingresos - cobrado);
+    const senasReserva = Math.round(monthRes.reduce((acc, r) => acc + Number(r.reservaMonto || 0), 0));
+
+    let depositosRetenidos = 0;
+    let depositosDevueltos = 0;
+    let depositosAplicados = 0;
+    let depositosPendientes = 0;
+
+    monthRes.forEach((r) => {
+      const dep = Math.max(0, Number(r.depositoBrl || 0));
+      if (dep === 0 || r.depositoEstado === 'Exonerado') return;
+      if (r.depositoEstado === 'Retenido') depositosRetenidos += dep;
+      else if (r.depositoEstado === 'Devuelto') depositosDevueltos += dep;
+      else if (r.depositoEstado === 'Aplicado a Daños') depositosAplicados += dep;
+      else depositosPendientes += dep;
+    });
+
+    depositosRetenidos = Math.round(depositosRetenidos);
+    depositosDevueltos = Math.round(depositosDevueltos);
+    depositosAplicados = Math.round(depositosAplicados);
+    depositosPendientes = Math.round(depositosPendientes);
+
+    const depositosTotal =
+      depositosRetenidos + depositosDevueltos + depositosAplicados + depositosPendientes;
+    const flujoTotalRecibido = cobrado + depositosRetenidos + depositosAplicados;
 
     const monthExp = data.expenses.filter((e) => e.fecha.slice(0, 7) === ym);
     const gastos = Math.round(
@@ -117,6 +150,14 @@ export function computeMonthlyFleetMetrics(
       label: formatMonthLabel(ym),
       ingresos,
       cobrado,
+      pendienteCobro,
+      senasReserva,
+      depositosTotal,
+      depositosRetenidos,
+      depositosDevueltos,
+      depositosAplicados,
+      depositosPendientes,
+      flujoTotalRecibido,
       gastos,
       utilidad: ingresos - gastos,
       contratos: monthRes.length,
