@@ -1,4 +1,4 @@
-import { Vehicle } from './types';
+import type { Vehicle } from './types.ts';
 
 export const APP_BORDO = '#600010';
 export const APP_GOLD = '#D4AF37';

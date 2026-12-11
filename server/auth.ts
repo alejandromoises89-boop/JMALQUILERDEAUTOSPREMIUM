@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { NextFunction, Request, Response } from 'express';
+import type { NextFunction, Request, Response } from 'express';
 import { dbStore } from './store.ts';
 
 const ADMIN_CREDENTIAL_KEY = 'admin_credential';

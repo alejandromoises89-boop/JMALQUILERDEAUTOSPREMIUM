@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import {
+import type {
   SmsOverviewResponse,
   SmsReminderLog,
   SmsReminderSettings,

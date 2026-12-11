@@ -1,7 +1,8 @@
 import 'dotenv/config';
 import express from 'express';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
-import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI } from '@google/genai';
 import {
   claimInitialAdminPassword,
@@ -12,7 +13,7 @@ import {
 import { SmsActionError, smsService } from './server/smsService.ts';
 import { ConflictError, dbStore } from './server/store.ts';
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 
 async function startServer() {
   const app = express();
@@ -478,8 +479,13 @@ ${fleetBreakdown}`;
     }
   });
 
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'Endpoint no encontrado.' });
+  });
+
   // --- VITE DEV / STATIC SERVING ---
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -487,15 +493,26 @@ ${fleetBreakdown}`;
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
+    const indexHtmlPath = path.join(distDir, 'index.html');
     app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+    app.use((req, res, next) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        return next();
+      }
+      if (!fs.existsSync(indexHtmlPath)) {
+        return res.status(503).send('Build estático no encontrado.');
+      }
+      res.sendFile(indexHtmlPath);
     });
   }
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`JM Alquiler server running on http://0.0.0.0:${PORT}`);
-    smsService.startScheduler();
+    try {
+      smsService.startScheduler();
+    } catch (err) {
+      console.error('Failed to start SMS scheduler:', err);
+    }
   });
 }
 
