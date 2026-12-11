@@ -39,6 +39,7 @@ interface StatusOverrideEntry {
 let cachedClient: SupabaseClient | null = null;
 let configAttempted = false;
 let configProblem: string | null = null;
+let adminSessionToken: string | null = null;
 
 function normalizeSupabaseUrl(raw?: string): string | null {
   const trimmed = (raw || '').trim();
@@ -365,22 +366,58 @@ function mapMaintenanceFromDb(row: any): MaintenanceLog {
   };
 }
 
-async function getSetting(sb: SupabaseClient, key: string): Promise<any | null> {
-  const { data, error } = await sb.from('app_settings').select('value').eq('key', key).maybeSingle();
-  if (error) return null;
-  return data?.value ?? null;
+interface AdminOverviewRaw {
+  vehicles: any[];
+  reservations: any[];
+  clientes_fijos: any[];
+  expenses: any[];
+  maintenance_logs: any[];
+  settings: Record<string, any>;
 }
 
-async function setSetting(sb: SupabaseClient, key: string, value: unknown): Promise<void> {
-  const { error } = await sb.from('app_settings').upsert(
-    {
-      key,
-      value,
-      updated_at: new Date().toISOString(),
-    },
-    { onConflict: 'key' }
-  );
-  if (error) throw translateDbError(error, 'Error guardando configuración en Supabase.');
+function handleAdminRpcError(error: any, fallback: string): Error {
+  if (String(error?.code || '') === '42501') {
+    adminSessionToken = null;
+  }
+  return translateDbError(error, fallback);
+}
+
+async function requireAdminContext(): Promise<{ sb: SupabaseClient; token: string }> {
+  const sb = await requireSupabase();
+  if (!adminSessionToken) {
+    throw new Error('Sesión expirada. Ingresa tu código PIN nuevamente.');
+  }
+  return { sb, token: adminSessionToken };
+}
+
+async function fetchAdminOverviewRaw(sb: SupabaseClient, token: string): Promise<AdminOverviewRaw> {
+  const { data, error } = await sb.rpc('admin_get_overview', { p_token: token });
+  if (error || !data) {
+    throw handleAdminRpcError(error, 'No se pudieron cargar los datos administrativos.');
+  }
+  const raw = data as Partial<AdminOverviewRaw>;
+  return {
+    vehicles: Array.isArray(raw.vehicles) ? raw.vehicles : [],
+    reservations: Array.isArray(raw.reservations) ? raw.reservations : [],
+    clientes_fijos: Array.isArray(raw.clientes_fijos) ? raw.clientes_fijos : [],
+    expenses: Array.isArray(raw.expenses) ? raw.expenses : [],
+    maintenance_logs: Array.isArray(raw.maintenance_logs) ? raw.maintenance_logs : [],
+    settings: raw.settings && typeof raw.settings === 'object' ? raw.settings : {},
+  };
+}
+
+async function saveAdminSetting(
+  sb: SupabaseClient,
+  token: string,
+  key: string,
+  value: unknown
+): Promise<void> {
+  const { error } = await sb.rpc('admin_save_setting', {
+    p_token: token,
+    p_key: key,
+    p_value: value ?? {},
+  });
+  if (error) throw handleAdminRpcError(error, 'Error guardando configuración en Supabase.');
 }
 
 function normalizePhoneE164(raw: string, defaultCountryCode: string): string | null {
@@ -431,12 +468,20 @@ function normalizeDoc(ci: string): string {
     .replace(/[^a-z0-9]/g, '');
 }
 
-async function verifyOrBootstrapAdmin(sb: SupabaseClient): Promise<boolean> {
-  const { data, error } = await sb.rpc('bootstrap_first_admin');
-  if (error) {
-    throw translateDbError(error, 'No se pudo verificar el permiso de administrador.');
-  }
-  return Boolean(data);
+function makeCodedError(message: string, code: string): Error & { code: string } {
+  const err = new Error(message) as Error & { code: string };
+  err.code = code;
+  return err;
+}
+
+function isMissingRpcError(error: any): boolean {
+  const code = String(error?.code || '');
+  const msg = String(error?.message || '');
+  return (
+    code === 'PGRST202' ||
+    code === '42883' ||
+    /could not find the function|function .* does not exist/i.test(msg)
+  );
 }
 
 export const apiService = {
@@ -453,14 +498,15 @@ export const apiService = {
   },
 
   async hasActiveSession(): Promise<boolean> {
+    if (!adminSessionToken) return false;
     const sb = await resolveSupabase();
     if (!sb) return false;
-    const { data } = await sb.auth.getSession();
-    if (!data.session) return false;
     try {
-      const ok = await verifyOrBootstrapAdmin(sb);
-      if (!ok) {
-        await sb.auth.signOut();
+      const { data, error } = await sb.rpc('validate_admin_session', {
+        p_token: adminSessionToken,
+      });
+      if (error || !data) {
+        adminSessionToken = null;
         return false;
       }
       return true;
@@ -576,108 +622,94 @@ export const apiService = {
     return mapReservationFromDb(data);
   },
 
-  // --- ADMIN AUTH (SUPABASE AUTH) ---
-  async getAuthStatus(): Promise<{ mode: 'claimed' | 'unclaimed' | 'unconfigured'; configured: boolean }> {
+  // --- ADMIN AUTH (SUPABASE PIN BCRYPT + IN-MEMORY SESSION TOKEN) ---
+  async getAuthStatus(): Promise<{
+    mode: 'claimed' | 'unclaimed' | 'schema_missing' | 'unconfigured';
+    configured: boolean;
+  }> {
     const sb = await resolveSupabase();
     if (!sb) return { mode: 'unconfigured', configured: false };
-    const { data, error } = await sb.rpc('has_admin_user');
+    const { data, error } = await sb.rpc('has_admin_pin');
     if (error) {
-      return { mode: 'claimed', configured: true };
+      if (isMissingRpcError(error)) {
+        return { mode: 'schema_missing', configured: true };
+      }
+      throw translateDbError(error, 'No se pudo comprobar el estado del acceso en Supabase.');
     }
     return { mode: data ? 'claimed' : 'unclaimed', configured: true };
   },
 
-  async claimAdminAccount(email: string, password: string): Promise<{ needsEmailConfirmation: boolean }> {
+  async claimAdminPin(pin: string): Promise<void> {
     const sb = await requireSupabase();
-    const cleanEmail = email.trim().toLowerCase();
-    if (!cleanEmail || !cleanEmail.includes('@')) {
-      throw new Error('Ingresa un correo electrónico válido.');
+    const cleanPin = pin.trim();
+    if (cleanPin.length < 4 || cleanPin.length > 64) {
+      throw new Error('El PIN debe tener entre 4 y 64 dígitos o caracteres.');
     }
-    if (password.length < 6) {
-      throw new Error('La contraseña debe tener al menos 6 caracteres.');
+    const { data, error } = await sb.rpc('claim_admin_pin', { p_pin: cleanPin });
+    if (error) throw translateDbError(error, 'No se pudo registrar el PIN de administrador.');
+    const result = data as { ok?: boolean; token?: string; claimed?: boolean; error?: string } | null;
+    if (!result?.ok || !result.token) {
+      if (result?.claimed) {
+        throw makeCodedError(
+          result.error || 'El PIN de administrador ya fue activado.',
+          'CLAIMED'
+        );
+      }
+      throw new Error(result?.error || 'No se pudo registrar el PIN de administrador.');
     }
-
-    const { data: hasAdmin } = await sb.rpc('has_admin_user');
-    if (hasAdmin) {
-      throw new Error('Ya existe un administrador registrado. Inicia sesión con tu correo y contraseña.');
-    }
-
-    const { data, error } = await sb.auth.signUp({ email: cleanEmail, password });
-    if (error) throw translateDbError(error, 'No se pudo crear la cuenta de administrador.');
-    if (!data.session) {
-      return { needsEmailConfirmation: true };
-    }
-
-    const allowed = await verifyOrBootstrapAdmin(sb);
-    if (!allowed) {
-      await sb.auth.signOut();
-      throw new Error('Esta cuenta no tiene permisos de administrador.');
-    }
-    return { needsEmailConfirmation: false };
+    adminSessionToken = result.token;
   },
 
-  async loginAdmin(email: string, password: string): Promise<void> {
+  async loginAdminPin(pin: string): Promise<void> {
     const sb = await requireSupabase();
-    const cleanEmail = email.trim().toLowerCase();
-    if (!cleanEmail || !password) {
-      throw new Error('Ingresa tu correo electrónico y contraseña.');
+    const cleanPin = pin.trim();
+    if (!cleanPin) {
+      throw new Error('Ingresa tu código PIN de administrador.');
     }
-    const { error } = await sb.auth.signInWithPassword({ email: cleanEmail, password });
-    if (error) {
-      if (/invalid login credentials/i.test(error.message)) {
-        throw new Error('Correo o contraseña incorrectos.');
+    const { data, error } = await sb.rpc('login_admin_pin', { p_pin: cleanPin });
+    if (error) throw translateDbError(error, 'No se pudo verificar el PIN.');
+    const result = data as {
+      ok?: boolean;
+      token?: string;
+      unclaimed?: boolean;
+      error?: string;
+    } | null;
+    if (!result?.ok || !result.token) {
+      if (result?.unclaimed) {
+        throw makeCodedError(
+          result.error || 'Aún no se configuró un PIN de administrador.',
+          'UNCLAIMED'
+        );
       }
-      if (/email not confirmed/i.test(error.message)) {
-        throw new Error('Debes confirmar tu correo electrónico en Supabase antes de ingresar.');
-      }
-      throw translateDbError(error, 'No se pudo iniciar sesión.');
+      throw new Error(result?.error || 'PIN incorrecto.');
     }
-
-    const allowed = await verifyOrBootstrapAdmin(sb);
-    if (!allowed) {
-      await sb.auth.signOut();
-      throw new Error('Esta cuenta no está autorizada como administradora en JM Alquiler.');
-    }
+    adminSessionToken = result.token;
   },
 
   async logoutAdmin(): Promise<void> {
+    const token = adminSessionToken;
+    adminSessionToken = null;
+    if (!token) return;
     const sb = await resolveSupabase();
     if (sb) {
-      await sb.auth.signOut().catch(() => undefined);
+      await sb.rpc('logout_admin_pin', { p_token: token }).then(
+        () => undefined,
+        () => undefined
+      );
     }
   },
 
-  // --- ADMIN DATA (DIRECT SUPABASE RLS) ---
+  // --- ADMIN DATA (TOKEN-VERIFIED SUPABASE RPCs) ---
   async getAdminOverview(): Promise<AppData> {
-    const sb = await requireSupabase();
-    const [vehRes, resRes, cliRes, expRes, maintRes, settingsRes] = await Promise.all([
-      sb.from('vehicles').select('*').order('id', { ascending: true }),
-      sb.from('reservations').select('*').order('fecha_registro', { ascending: false }),
-      sb.from('clientes_fijos').select('*').order('created_at', { ascending: false }),
-      sb.from('expenses').select('*').order('fecha', { ascending: false }),
-      sb.from('maintenance_logs').select('*').order('fecha', { ascending: false }),
-      sb
-        .from('app_settings')
-        .select('key, value')
-        .in('key', ['vehicle_interior_photos', 'vehicle_cabin_gallery', 'vehicle_status_overrides']),
-    ]);
+    const { sb, token } = await requireAdminContext();
+    const raw = await fetchAdminOverviewRaw(sb, token);
 
-    if (vehRes.error) throw translateDbError(vehRes.error, 'Error cargando flota.');
-    if (resRes.error) throw translateDbError(resRes.error, 'Error cargando reservas.');
-    if (cliRes.error) throw translateDbError(cliRes.error, 'Error cargando clientes fijos.');
-    if (expRes.error) throw translateDbError(expRes.error, 'Error cargando gastos.');
-    if (maintRes.error) throw translateDbError(maintRes.error, 'Error cargando mantenimiento.');
-
-    const reservations = (resRes.data || []).map(mapReservationFromDb);
+    const reservations = raw.reservations.map(mapReservationFromDb);
     const activeReservations = reservations.filter((r) => r.status !== 'Cancelada');
-
-    const settingsMap: Record<string, any> = {};
-    (settingsRes.data || []).forEach((s: any) => {
-      settingsMap[String(s.key)] = s.value;
-    });
+    const settingsMap = raw.settings || {};
 
     const todayYmd = getTodayParaguayYmd();
-    const fleet = (vehRes.data || []).map((row: any) =>
+    const fleet = raw.vehicles.map((row: any) =>
       mapVehicleFromDb(
         row,
         settingsMap.vehicle_interior_photos || {},
@@ -688,7 +720,7 @@ export const apiService = {
       )
     );
 
-    const fixedClients = (cliRes.data || []).map((row: any) => {
+    const fixedClients = raw.clientes_fijos.map((row: any) => {
       const docNorm = normalizeDoc(row.document_id);
       const clientRentals = activeReservations.filter(
         (r) => r.clientId === row.id || (docNorm.length >= 4 && normalizeDoc(r.ci) === docNorm)
@@ -703,8 +735,8 @@ export const apiService = {
       fleet,
       reservations,
       fixedClients,
-      expenses: (expRes.data || []).map(mapExpenseFromDb),
-      maintenanceLogs: (maintRes.data || []).map(mapMaintenanceFromDb),
+      expenses: raw.expenses.map(mapExpenseFromDb),
+      maintenanceLogs: raw.maintenance_logs.map(mapMaintenanceFromDb),
       storageBackend: 'supabase',
     };
   },
@@ -728,93 +760,43 @@ export const apiService = {
     overrideTotalBrl?: number;
     notas?: string;
   }): Promise<Reservation> {
-    const sb = await requireSupabase();
+    const { sb, token } = await requireAdminContext();
     if (payload.fin < payload.inicio) {
       throw new Error('La fecha de devolución no puede ser anterior al retiro.');
     }
 
-    const { data: veh, error: vehErr } = await sb
-      .from('vehicles')
-      .select('id, nombre, precio')
-      .eq('id', payload.vehicleId)
-      .single();
-    if (vehErr || !veh) throw new Error('Vehículo no encontrado.');
-
-    let discountPct = 0;
-    let depositExempt = false;
-    if (payload.clientId) {
-      const { data: cli } = await sb
-        .from('clientes_fijos')
-        .select('discount_percent, deposit_exempt')
-        .eq('id', payload.clientId)
-        .maybeSingle();
-      if (cli) {
-        discountPct = Number(cli.discount_percent || 0);
-        depositExempt = Boolean(cli.deposit_exempt);
-      }
+    const row: Record<string, unknown> = {
+      vehicle_id: payload.vehicleId,
+      client_id: payload.clientId || null,
+      cliente: payload.cliente.trim(),
+      ci: (payload.ci || 'S/D').trim(),
+      celular: (payload.celular || 'S/D').trim(),
+      direccion: (payload.direccion || 'Ciudad del Este').trim(),
+      inicio: payload.inicio,
+      fin: payload.fin,
+      hora_inicio: payload.horaInicio || '09:00',
+      hora_fin: payload.horaFin || '09:00',
+      metodo_pago: payload.metodoPago || 'Efectivo',
+      status: payload.status || 'Confirmada',
+      pagado: Math.max(0, Number(payload.pagado || 0)),
+      deposito_brl: Math.max(0, Number(payload.depositoBrl || 0)),
+      deposito_estado: payload.depositoEstado || 'Pendiente',
+      notas: payload.notas?.trim() || null,
+    };
+    if (payload.overrideTotalBrl !== undefined && Number.isFinite(payload.overrideTotalBrl)) {
+      row.override_total_brl = Math.max(0, Number(payload.overrideTotalBrl));
     }
 
-    if (payload.status !== 'Cancelada') {
-      const { data: existing } = await sb
-        .from('reservations')
-        .select('id, inicio, fin, status')
-        .eq('vehicle_id', payload.vehicleId)
-        .neq('status', 'Cancelada');
-      const conflict = (existing || []).find((r: any) =>
-        datesOverlap(payload.inicio, payload.fin, r.inicio, r.fin)
-      );
-      if (conflict) {
-        throw new Error(`Cruce de fechas con una reserva existente (${conflict.inicio} al ${conflict.fin}).`);
-      }
-    }
-
-    const dias = calculateRentalDays(payload.inicio, payload.fin);
-    const rate = Number(veh.precio || 0);
-    const subtotal = Math.round(rate * dias * 100) / 100;
-    const computedTotal = Math.round(subtotal * (1 - discountPct / 100) * 100) / 100;
-    const total =
-      payload.overrideTotalBrl !== undefined && Number.isFinite(payload.overrideTotalBrl)
-        ? Math.max(0, Number(payload.overrideTotalBrl))
-        : computedTotal;
-
-    const { data, error } = await sb
-      .from('reservations')
-      .insert({
-        vehicle_id: veh.id,
-        vehicle_name: veh.nombre,
-        client_id: payload.clientId || null,
-        cliente: payload.cliente.trim(),
-        ci: (payload.ci || 'S/D').trim(),
-        celular: (payload.celular || 'S/D').trim(),
-        direccion: (payload.direccion || 'Ciudad del Este').trim(),
-        inicio: payload.inicio,
-        fin: payload.fin,
-        hora_inicio: payload.horaInicio || '09:00',
-        hora_fin: payload.horaFin || '09:00',
-        dias,
-        tarifa_diaria_brl: rate,
-        descuento_porcentaje: discountPct,
-        subtotal_brl: subtotal,
-        cargos_extra_brl: 0,
-        total,
-        reserva_monto: Math.round(total * 0.3),
-        pagado: Math.max(0, Number(payload.pagado || 0)),
-        deposito_brl: Math.max(0, Number(payload.depositoBrl || 0)),
-        deposito_estado: depositExempt ? 'Exonerado' : payload.depositoEstado || 'Pendiente',
-        status: payload.status || 'Confirmada',
-        metodo_pago: payload.metodoPago || 'Efectivo',
-        combustible_salida: 'Lleno',
-        notas: payload.notas?.trim() || null,
-      })
-      .select('*')
-      .single();
-
-    if (error) throw translateDbError(error, 'Error creando la reserva.');
+    const { data, error } = await sb.rpc('admin_create_reservation', {
+      p_token: token,
+      p_row: row,
+    });
+    if (error) throw handleAdminRpcError(error, 'Error creando la reserva.');
     return mapReservationFromDb(data);
   },
 
   async updateReservation(id: string, patch: Partial<Reservation>): Promise<Reservation> {
-    const sb = await requireSupabase();
+    const { sb, token } = await requireAdminContext();
     const dbPatch: Record<string, unknown> = {};
     if (patch.vehicleId !== undefined) dbPatch.vehicle_id = patch.vehicleId;
     if (patch.auto !== undefined) dbPatch.vehicle_name = patch.auto;
@@ -851,41 +833,27 @@ export const apiService = {
     if (patch.checklistRetorno !== undefined) dbPatch.checklist_retorno = patch.checklistRetorno;
     if (patch.notas !== undefined) dbPatch.notas = patch.notas;
 
-    const { data, error } = await sb
-      .from('reservations')
-      .update(dbPatch)
-      .eq('id', id)
-      .select('*')
-      .single();
-    if (error) throw translateDbError(error, 'Error actualizando la reserva.');
-
-    // Sync highest odometer reading to vehicle automatically when provided
-    const maxKm = Math.max(Number(patch.kmSalida || 0), Number(patch.kmRetorno || 0));
-    if (maxKm > 0 && data?.vehicle_id) {
-      const { data: v } = await sb
-        .from('vehicles')
-        .select('kilometraje_actual')
-        .eq('id', data.vehicle_id)
-        .maybeSingle();
-      if (v && maxKm > Number(v.kilometraje_actual || 0)) {
-        await sb
-          .from('vehicles')
-          .update({ kilometraje_actual: maxKm, updated_at: new Date().toISOString() })
-          .eq('id', data.vehicle_id);
-      }
-    }
-
+    const { data, error } = await sb.rpc('admin_update_reservation', {
+      p_token: token,
+      p_id: id,
+      p_patch: dbPatch,
+    });
+    if (error) throw handleAdminRpcError(error, 'Error actualizando la reserva.');
     return mapReservationFromDb(data);
   },
 
   async deleteReservation(id: string): Promise<void> {
-    const sb = await requireSupabase();
-    const { error } = await sb.from('reservations').delete().eq('id', id);
-    if (error) throw translateDbError(error, 'Error eliminando la reserva.');
+    const { sb, token } = await requireAdminContext();
+    const { error } = await sb.rpc('admin_delete_row', {
+      p_token: token,
+      p_entity: 'reservations',
+      p_id: id,
+    });
+    if (error) throw handleAdminRpcError(error, 'Error eliminando la reserva.');
   },
 
   async upsertVehicle(vehicle: Vehicle): Promise<Vehicle> {
-    const sb = await requireSupabase();
+    const { sb, token } = await requireAdminContext();
     const id = String(vehicle.id || crypto.randomUUID());
     const dbRow = {
       id,
@@ -914,18 +882,22 @@ export const apiService = {
       vencimiento_carta_verde: vehicle.vencimientoCartaVerde || null,
       vencimiento_cuota: vehicle.vencimientoCuota || null,
       notas_mecanicas: vehicle.notasMecanicas?.trim() || null,
-      updated_at: new Date().toISOString(),
     };
 
-    const { error } = await sb.from('vehicles').upsert(dbRow, { onConflict: 'id' });
-    if (error) throw translateDbError(error, 'Error guardando la unidad.');
+    const { error } = await sb.rpc('admin_upsert_vehicle', {
+      p_token: token,
+      p_row: dbRow,
+    });
+    if (error) throw handleAdminRpcError(error, 'Error guardando la unidad.');
 
-    // Persist extra angle photos & manual status override in app_settings
-    const [interiorMap, galleryMap, statusMap] = await Promise.all([
-      getSetting(sb, 'vehicle_interior_photos').then((v) => ({ ...(v || {}) })),
-      getSetting(sb, 'vehicle_cabin_gallery').then((v) => ({ ...(v || {}) })),
-      getSetting(sb, 'vehicle_status_overrides').then((v) => ({ ...(v || {}) })),
-    ]);
+    const raw = await fetchAdminOverviewRaw(sb, token);
+    const interiorMap: Record<string, string> = { ...(raw.settings.vehicle_interior_photos || {}) };
+    const galleryMap: Record<string, CabinGalleryEntry> = {
+      ...(raw.settings.vehicle_cabin_gallery || {}),
+    };
+    const statusMap: Record<string, StatusOverrideEntry> = {
+      ...(raw.settings.vehicle_status_overrides || {}),
+    };
 
     const cleanInt = sanitizeImageRef(vehicle.interiorImg);
     if (cleanInt) interiorMap[id] = cleanInt;
@@ -949,9 +921,9 @@ export const apiService = {
     }
 
     await Promise.all([
-      setSetting(sb, 'vehicle_interior_photos', interiorMap),
-      setSetting(sb, 'vehicle_cabin_gallery', galleryMap),
-      setSetting(sb, 'vehicle_status_overrides', statusMap),
+      saveAdminSetting(sb, token, 'vehicle_interior_photos', interiorMap),
+      saveAdminSetting(sb, token, 'vehicle_cabin_gallery', galleryMap),
+      saveAdminSetting(sb, token, 'vehicle_status_overrides', statusMap),
     ]);
 
     return { ...vehicle, id };
@@ -962,56 +934,64 @@ export const apiService = {
     estado: VehicleStatus,
     mode: VehicleStatusMode = 'manual'
   ): Promise<Vehicle> {
-    const sb = await requireSupabase();
-    const dbEstado = estado === 'En Taller' ? 'En Taller' : 'Disponible';
-    const { data: row, error } = await sb
-      .from('vehicles')
-      .update({ estado: mode === 'auto' ? 'Disponible' : dbEstado, updated_at: new Date().toISOString() })
-      .eq('id', id)
-      .select('*')
-      .single();
-    if (error || !row) throw translateDbError(error, 'No se pudo actualizar el estado del vehículo.');
+    const { sb, token } = await requireAdminContext();
+    const dbEstado = mode === 'auto' ? 'Disponible' : estado === 'En Taller' ? 'En Taller' : 'Disponible';
+    const { data: row, error } = await sb.rpc('admin_set_vehicle_estado', {
+      p_token: token,
+      p_id: id,
+      p_estado: dbEstado,
+    });
+    if (error || !row) {
+      throw handleAdminRpcError(error, 'No se pudo actualizar el estado del vehículo.');
+    }
 
-    const statusMap = { ...((await getSetting(sb, 'vehicle_status_overrides')) || {}) };
+    const raw = await fetchAdminOverviewRaw(sb, token);
+    const statusMap: Record<string, StatusOverrideEntry> = {
+      ...(raw.settings.vehicle_status_overrides || {}),
+    };
     if (mode === 'manual') {
       statusMap[id] = { mode: 'manual', estado };
     } else {
       delete statusMap[id];
     }
-    await setSetting(sb, 'vehicle_status_overrides', statusMap);
+    await saveAdminSetting(sb, token, 'vehicle_status_overrides', statusMap);
 
-    const { data: resRows } = await sb
-      .from('reservations')
-      .select('vehicle_id, vehicle_name, inicio, fin, status')
-      .neq('status', 'Cancelada');
-
-    return mapVehicleFromDb(
-      row,
-      (await getSetting(sb, 'vehicle_interior_photos')) || {},
-      (await getSetting(sb, 'vehicle_cabin_gallery')) || {},
-      (resRows || []).map((r: any) => ({
+    const activeRes = raw.reservations
+      .filter((r: any) => r.status !== 'Cancelada')
+      .map((r: any) => ({
         vehicleId: String(r.vehicle_id),
         auto: r.vehicle_name,
         inicio: r.inicio,
         fin: r.fin,
         status: r.status,
-      })),
+      }));
+
+    return mapVehicleFromDb(
+      row,
+      raw.settings.vehicle_interior_photos || {},
+      raw.settings.vehicle_cabin_gallery || {},
+      activeRes,
       statusMap,
       getTodayParaguayYmd()
     );
   },
 
   async deleteVehicle(id: string): Promise<void> {
-    const sb = await requireSupabase();
-    const { error } = await sb.from('vehicles').delete().eq('id', id);
-    if (error) throw translateDbError(error, 'No se pudo eliminar la unidad.');
+    const { sb, token } = await requireAdminContext();
+    const { error } = await sb.rpc('admin_delete_row', {
+      p_token: token,
+      p_entity: 'vehicles',
+      p_id: id,
+    });
+    if (error) throw handleAdminRpcError(error, 'No se pudo eliminar la unidad.');
   },
 
   async saveFixedClient(
     client: Omit<FixedClient, 'id' | 'totalRentals' | 'totalSpentBrl' | 'createdAt'> & { id?: string }
   ): Promise<FixedClient> {
-    const sb = await requireSupabase();
+    const { sb, token } = await requireAdminContext();
     const payload = {
+      id: client.id || null,
       full_name: client.fullName.trim(),
       document_id: client.documentId.trim(),
       phone: client.phone.trim(),
@@ -1024,29 +1004,31 @@ export const apiService = {
       discount_percent: Math.min(50, Math.max(0, Number(client.discountPercent || 0))),
       deposit_exempt: Boolean(client.depositExempt),
       notes: client.notes?.trim() || null,
-      updated_at: new Date().toISOString(),
     };
 
-    const query = client.id
-      ? sb.from('clientes_fijos').update(payload).eq('id', client.id).select('*').single()
-      : sb.from('clientes_fijos').insert(payload).select('*').single();
-
-    const { data, error } = await query;
-    if (error) throw translateDbError(error, 'Error guardando cliente fijo.');
+    const { data, error } = await sb.rpc('admin_save_fixed_client', {
+      p_token: token,
+      p_row: payload,
+    });
+    if (error) throw handleAdminRpcError(error, 'Error guardando cliente fijo.');
     return mapClientFromDb(data);
   },
 
   async deleteFixedClient(id: string): Promise<void> {
-    const sb = await requireSupabase();
-    const { error } = await sb.from('clientes_fijos').delete().eq('id', id);
-    if (error) throw translateDbError(error, 'Error eliminando cliente fijo.');
+    const { sb, token } = await requireAdminContext();
+    const { error } = await sb.rpc('admin_delete_row', {
+      p_token: token,
+      p_entity: 'clientes_fijos',
+      p_id: id,
+    });
+    if (error) throw handleAdminRpcError(error, 'Error eliminando cliente fijo.');
   },
 
   async addExpense(expense: Omit<Expense, 'id'>): Promise<Expense> {
-    const sb = await requireSupabase();
-    const { data, error } = await sb
-      .from('expenses')
-      .insert({
+    const { sb, token } = await requireAdminContext();
+    const { data, error } = await sb.rpc('admin_save_expense', {
+      p_token: token,
+      p_row: {
         vehicle_id: expense.vehicleId || null,
         vehicle_name: expense.vehicleName || 'General Flota',
         descripcion: expense.descripcion.trim(),
@@ -1054,16 +1036,15 @@ export const apiService = {
         moneda: expense.moneda === 'PYG' ? 'PYG' : 'BRL',
         categoria: expense.categoria,
         fecha: expense.fecha || getTodayParaguayYmd(),
-      })
-      .select('*')
-      .single();
-    if (error) throw translateDbError(error, 'Error registrando gasto.');
+      },
+    });
+    if (error) throw handleAdminRpcError(error, 'Error registrando gasto.');
     return mapExpenseFromDb(data);
   },
 
   async updateExpense(id: string, patch: Partial<Expense>): Promise<Expense> {
-    const sb = await requireSupabase();
-    const dbPatch: Record<string, unknown> = {};
+    const { sb, token } = await requireAdminContext();
+    const dbPatch: Record<string, unknown> = { id };
     if (patch.vehicleId !== undefined) dbPatch.vehicle_id = patch.vehicleId || null;
     if (patch.vehicleName !== undefined) dbPatch.vehicle_name = patch.vehicleName;
     if (patch.descripcion !== undefined) dbPatch.descripcion = patch.descripcion.trim();
@@ -1072,29 +1053,31 @@ export const apiService = {
     if (patch.categoria !== undefined) dbPatch.categoria = patch.categoria;
     if (patch.fecha !== undefined) dbPatch.fecha = patch.fecha;
 
-    const { data, error } = await sb
-      .from('expenses')
-      .update(dbPatch)
-      .eq('id', id)
-      .select('*')
-      .single();
-    if (error) throw translateDbError(error, 'Error actualizando gasto.');
+    const { data, error } = await sb.rpc('admin_save_expense', {
+      p_token: token,
+      p_row: dbPatch,
+    });
+    if (error) throw handleAdminRpcError(error, 'Error actualizando gasto.');
     return mapExpenseFromDb(data);
   },
 
   async deleteExpense(id: string): Promise<void> {
-    const sb = await requireSupabase();
-    const { error } = await sb.from('expenses').delete().eq('id', id);
-    if (error) throw translateDbError(error, 'Error eliminando gasto.');
+    const { sb, token } = await requireAdminContext();
+    const { error } = await sb.rpc('admin_delete_row', {
+      p_token: token,
+      p_entity: 'expenses',
+      p_id: id,
+    });
+    if (error) throw handleAdminRpcError(error, 'Error eliminando gasto.');
   },
 
   async addMaintenanceLog(
     log: Omit<MaintenanceLog, 'id' | 'createdAt'> & { syncExpense?: boolean }
   ): Promise<MaintenanceLog> {
-    const sb = await requireSupabase();
-    const { data, error } = await sb
-      .from('maintenance_logs')
-      .insert({
+    const { sb, token } = await requireAdminContext();
+    const { data, error } = await sb.rpc('admin_save_maintenance_log', {
+      p_token: token,
+      p_row: {
         vehicle_id: log.vehicleId,
         vehicle_name: log.vehicleName,
         tipo: log.tipo,
@@ -1105,42 +1088,16 @@ export const apiService = {
         taller: log.taller?.trim() || null,
         descripcion: log.descripcion.trim(),
         costo_brl: Math.max(0, Number(log.costoBrl || 0)),
-      })
-      .select('*')
-      .single();
-    if (error) throw translateDbError(error, 'Error registrando servicio mecánico.');
-
-    const { data: veh } = await sb
-      .from('vehicles')
-      .select('kilometraje_actual')
-      .eq('id', log.vehicleId)
-      .maybeSingle();
-    const vehPatch: Record<string, unknown> = { updated_at: new Date().toISOString() };
-    if (veh && Number(log.kilometraje || 0) > Number(veh.kilometraje_actual || 0)) {
-      vehPatch.kilometraje_actual = Number(log.kilometraje);
-    }
-    if (log.proximoServiceKm) vehPatch.proximo_service_km = Number(log.proximoServiceKm);
-    if (log.proximaFecha) vehPatch.proximo_mantenimiento = log.proximaFecha;
-    await sb.from('vehicles').update(vehPatch).eq('id', log.vehicleId);
-
-    if (log.syncExpense && Number(log.costoBrl || 0) > 0) {
-      await sb.from('expenses').insert({
-        vehicle_id: log.vehicleId,
-        vehicle_name: log.vehicleName,
-        descripcion: `[${log.tipo}] ${log.descripcion.trim()}`,
-        monto: Number(log.costoBrl),
-        moneda: 'BRL',
-        categoria: log.tipo === 'Neumáticos' ? 'Neumáticos' : 'Mantenimiento',
-        fecha: log.fecha || getTodayParaguayYmd(),
-      });
-    }
-
+        sync_expense: Boolean(log.syncExpense),
+      },
+    });
+    if (error) throw handleAdminRpcError(error, 'Error registrando servicio mecánico.');
     return mapMaintenanceFromDb(data);
   },
 
   async updateMaintenanceLog(id: string, patch: Partial<MaintenanceLog>): Promise<MaintenanceLog> {
-    const sb = await requireSupabase();
-    const dbPatch: Record<string, unknown> = {};
+    const { sb, token } = await requireAdminContext();
+    const dbPatch: Record<string, unknown> = { id };
     if (patch.vehicleId !== undefined) dbPatch.vehicle_id = patch.vehicleId;
     if (patch.vehicleName !== undefined) dbPatch.vehicle_name = patch.vehicleName;
     if (patch.tipo !== undefined) dbPatch.tipo = patch.tipo;
@@ -1152,44 +1109,41 @@ export const apiService = {
     if (patch.descripcion !== undefined) dbPatch.descripcion = patch.descripcion.trim();
     if (patch.costoBrl !== undefined) dbPatch.costo_brl = Math.max(0, Number(patch.costoBrl));
 
-    const { data, error } = await sb
-      .from('maintenance_logs')
-      .update(dbPatch)
-      .eq('id', id)
-      .select('*')
-      .single();
-    if (error) throw translateDbError(error, 'Error actualizando registro mecánico.');
+    const { data, error } = await sb.rpc('admin_save_maintenance_log', {
+      p_token: token,
+      p_row: dbPatch,
+    });
+    if (error) throw handleAdminRpcError(error, 'Error actualizando registro mecánico.');
     return mapMaintenanceFromDb(data);
   },
 
   async deleteMaintenanceLog(id: string): Promise<void> {
-    const sb = await requireSupabase();
-    const { error } = await sb.from('maintenance_logs').delete().eq('id', id);
-    if (error) throw translateDbError(error, 'Error eliminando registro mecánico.');
+    const { sb, token } = await requireAdminContext();
+    const { error } = await sb.rpc('admin_delete_row', {
+      p_token: token,
+      p_entity: 'maintenance_logs',
+      p_id: id,
+    });
+    if (error) throw handleAdminRpcError(error, 'Error eliminando registro mecánico.');
   },
 
   // --- SMS REMINDERS (STORED IN SUPABASE, SENT VIA DEVICE SMS APP) ---
   async getSmsOverview(): Promise<SmsOverviewResponse> {
-    const sb = await requireSupabase();
-    const [savedSettings, savedLogs, resRows, vehRows] = await Promise.all([
-      getSetting(sb, 'sms_reminder_settings'),
-      getSetting(sb, 'sms_reminder_logs'),
-      sb
-        .from('reservations')
-        .select('*')
-        .in('status', ['Pendiente', 'Confirmada'])
-        .order('inicio', { ascending: true }),
-      sb.from('vehicles').select('id, nombre, placa'),
-    ]);
+    const { sb, token } = await requireAdminContext();
+    const raw = await fetchAdminOverviewRaw(sb, token);
 
     const settings: SmsReminderSettings = {
       ...DEFAULT_SMS_SETTINGS,
-      ...(savedSettings || {}),
+      ...(raw.settings.sms_reminder_settings || {}),
     };
-    const logs: SmsReminderLog[] = Array.isArray(savedLogs) ? savedLogs : [];
-    const vehicles = vehRows.data || [];
+    const logs: SmsReminderLog[] = Array.isArray(raw.settings.sms_reminder_logs)
+      ? raw.settings.sms_reminder_logs
+      : [];
+    const vehicles = raw.vehicles;
 
-    const upcoming: SmsUpcomingPickup[] = (resRows.data || [])
+    const upcoming: SmsUpcomingPickup[] = raw.reservations
+      .filter((r: any) => r.status === 'Pendiente' || r.status === 'Confirmada')
+      .sort((a: any, b: any) => String(a.inicio || '').localeCompare(String(b.inicio || '')))
       .map(mapReservationFromDb)
       .map((r) => {
         const veh = vehicles.find((v: any) =>
@@ -1237,8 +1191,12 @@ export const apiService = {
   },
 
   async saveSmsSettings(patch: Partial<SmsReminderSettings>): Promise<SmsReminderSettings> {
-    const sb = await requireSupabase();
-    const current = { ...DEFAULT_SMS_SETTINGS, ...((await getSetting(sb, 'sms_reminder_settings')) || {}) };
+    const { sb, token } = await requireAdminContext();
+    const raw = await fetchAdminOverviewRaw(sb, token);
+    const current = {
+      ...DEFAULT_SMS_SETTINGS,
+      ...(raw.settings.sms_reminder_settings || {}),
+    };
     const updated: SmsReminderSettings = {
       ...current,
       ...(typeof patch.enabled === 'boolean' ? { enabled: patch.enabled } : {}),
@@ -1253,7 +1211,7 @@ export const apiService = {
         : {}),
       updatedAt: new Date().toISOString(),
     };
-    await setSetting(sb, 'sms_reminder_settings', updated);
+    await saveAdminSetting(sb, token, 'sms_reminder_settings', updated);
     return updated;
   },
 
