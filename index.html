@@ -31,15 +31,70 @@
         } catch (e) {}
       })();
     </script>
+    <style>
+      @keyframes jmSpin { to { transform: rotate(360deg); } }
+      #jm-boot-splash { min-height: 100vh; display: flex; flex-direction: column; justify-content: center; align-items: center; padding: 24px; text-align: center; background-color: #FDFCFB; color: #600010; }
+      html.dark #jm-boot-splash { background-color: #0C090A; color: #D4AF37; }
+      #jm-boot-ring { width: 44px; height: 44px; border: 3px solid #E8DFDC; border-top-color: #600010; border-radius: 50%; animation: jmSpin 0.9s linear infinite; }
+      html.dark #jm-boot-ring { border-color: #2D2326; border-top-color: #D4AF37; }
+      #jm-boot-help { display: none; margin-top: 20px; max-width: 380px; font-family: 'Plus Jakarta Sans', system-ui, sans-serif; font-size: 13px; line-height: 1.5; color: #4A3E42; }
+      html.dark #jm-boot-help { color: #CFC4C0; }
+      #jm-boot-retry { margin-top: 14px; padding: 10px 18px; border-radius: 10px; border: none; background-color: #600010; color: #FFFFFF; font-size: 13px; font-weight: 600; cursor: pointer; }
+      html.dark #jm-boot-retry { background-color: #D4AF37; color: #140F10; }
+    </style>
 </head>
 <body>
     <div id="root">
-        <div style="height: 100vh; display: flex; flex-direction: column; justify-content: center; align-items: center; background-color: #FDFCFB;">
-            <div style="width: 44px; height: 44px; border: 3px solid #E8DFDC; border-top-color: #600010; border-radius: 50%; animation: spin 0.9s linear infinite;"></div>
-            <p style="margin-top: 18px; font-family: 'Playfair Display', serif; color: #600010; font-weight: 700; letter-spacing: 0.12em; font-size: 13px;">JM Alquiler</p>
-            <style>@keyframes spin { to { transform: rotate(360deg); } }</style>
+        <div id="jm-boot-splash">
+            <div id="jm-boot-ring"></div>
+            <p style="margin-top: 18px; font-family: 'Playfair Display', Georgia, serif; font-weight: 700; letter-spacing: 0.12em; font-size: 14px;">JM Alquiler</p>
+            <div id="jm-boot-help">
+                <p id="jm-boot-msg">La aplicación está tardando más de lo habitual en iniciar. Puede haber una versión anterior en caché o una publicación incompleta.</p>
+                <button id="jm-boot-retry" type="button">Limpiar caché y recargar</button>
+            </div>
         </div>
     </div>
+    <script>
+      (function () {
+        var timer = setTimeout(function () {
+          var splash = document.getElementById('jm-boot-splash');
+          if (!splash) return;
+          var help = document.getElementById('jm-boot-help');
+          var msg = document.getElementById('jm-boot-msg');
+          var rawScript = document.querySelector('script[src="/index.tsx"]');
+          if (rawScript && msg && location.hostname.endsWith('github.io')) {
+            msg.textContent = 'GitHub Pages está sirviendo el código fuente sin compilar. En tu repositorio ve a Settings → Pages → Source y cambia a "GitHub Actions".';
+          }
+          if (help) help.style.display = 'block';
+          var btn = document.getElementById('jm-boot-retry');
+          if (btn) {
+            btn.onclick = function () {
+              var reload = function () {
+                var sep = location.search ? '&' : '?';
+                location.replace(location.pathname + location.search + sep + 'v=' + Date.now() + location.hash);
+              };
+              try {
+                var tasks = [];
+                if ('serviceWorker' in navigator) {
+                  tasks.push(navigator.serviceWorker.getRegistrations().then(function (regs) {
+                    return Promise.all(regs.map(function (r) { return r.unregister(); }));
+                  }));
+                }
+                if ('caches' in window) {
+                  tasks.push(caches.keys().then(function (keys) {
+                    return Promise.all(keys.map(function (k) { return caches.delete(k); }));
+                  }));
+                }
+                Promise.all(tasks).then(reload, reload);
+              } catch (e) {
+                reload();
+              }
+            };
+          }
+        }, 7000);
+        window.__jmClearBootTimer = function () { clearTimeout(timer); };
+      })();
+    </script>
     <script type="module" src="/index.tsx"></script>
 </body>
 </html>

@@ -51,6 +51,23 @@ async function parseJsonOrThrow<T>(res: Response): Promise<T> {
   return data as T;
 }
 
+async function fetchWithTimeout(
+  input: string,
+  init: RequestInit = {},
+  timeoutMs = 6000
+): Promise<Response> {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    return await fetch(input, {
+      ...init,
+      signal: controller ? controller.signal : init.signal,
+    });
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export const apiService = {
   setToken(token: string | null) {
     memoryAdminToken = token;
@@ -66,19 +83,21 @@ export const apiService = {
 
   async getPublicCatalog(): Promise<PublicCatalogData> {
     try {
-      const res = await fetch(apiUrl('/api/public/catalog'));
+      const res = await fetchWithTimeout(apiUrl('/api/public/catalog'), {}, 6000);
       const contentType = res.headers.get('content-type') || '';
       if (!contentType.includes('application/json')) {
         detectedStaticHost = true;
         return { fleet: INITIAL_FLEET, occupiedRanges: [], storageBackend: 'local' };
       }
       detectedStaticHost = false;
-      return await parseJsonOrThrow<PublicCatalogData>(res);
-    } catch (err) {
-      if (detectedStaticHost) {
+      const parsed = await parseJsonOrThrow<PublicCatalogData>(res);
+      if (!parsed || !Array.isArray(parsed.fleet)) {
         return { fleet: INITIAL_FLEET, occupiedRanges: [], storageBackend: 'local' };
       }
-      throw err;
+      return parsed;
+    } catch {
+      detectedStaticHost = true;
+      return { fleet: INITIAL_FLEET, occupiedRanges: [], storageBackend: 'local' };
     }
   },
 

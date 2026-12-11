@@ -4,12 +4,23 @@ import { registerSW } from 'virtual:pwa-register';
 import App from './App';
 import './index.css';
 
-registerSW({
-  immediate: true,
-  onOfflineReady() {
-    console.info('JM Alquiler listo para funcionar como app instalada.');
-  },
-});
+try {
+  const clearBoot = (window as unknown as { __jmClearBootTimer?: () => void }).__jmClearBootTimer;
+  if (typeof clearBoot === 'function') clearBoot();
+  if ('serviceWorker' in navigator && import.meta.env.PROD) {
+    registerSW({
+      immediate: true,
+      onOfflineReady() {
+        console.info('JM Alquiler listo para funcionar como app instalada.');
+      },
+      onRegisterError(err) {
+        console.warn('No se pudo registrar el modo offline:', err);
+      },
+    });
+  }
+} catch (err) {
+  console.warn('Service worker no disponible en este navegador:', err);
+}
 
 interface ErrorBoundaryProps {
   children?: ReactNode;

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Award,
   Car,
@@ -19,7 +19,9 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { AdminDashboard } from './components/AdminDashboard';
+const AdminDashboard = lazy(() =>
+  import('./components/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
+);
 import { BookingModal } from './components/BookingModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -787,13 +789,22 @@ const App: React.FC = () => {
         {activeTab === Tab.ADMIN && (
           <div>
             {adminData ? (
-              <AdminDashboard
-                data={adminData}
-                rates={rates}
-                isDark={isDark}
-                onRefresh={loadAdminOverview}
-                onLogout={handleLogout}
-              />
+              <Suspense
+                fallback={
+                  <div className="max-w-7xl mx-auto px-6 py-24 flex flex-col items-center justify-center gap-3 text-xs text-neutral-500 dark:text-[#A99EA1]">
+                    <div className="w-8 h-8 rounded-full border-2 border-[#E5DDD8] dark:border-[#2D2326] border-t-[#600010] dark:border-t-[#D4AF37] animate-spin" />
+                    <span>Cargando Panel Ejecutivo...</span>
+                  </div>
+                }
+              >
+                <AdminDashboard
+                  data={adminData}
+                  rates={rates}
+                  isDark={isDark}
+                  onRefresh={loadAdminOverview}
+                  onLogout={handleLogout}
+                />
+              </Suspense>
             ) : (
               <div className="max-w-md mx-auto px-6 py-20 animate-fadeIn">
                 <form

@@ -8,15 +8,7 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: [
-        'favicon.ico',
-        'apple-touch-icon.png',
-        'icon.svg',
-        'icon-maskable.svg',
-        'pwa-192x192.png',
-        'pwa-512x512.png',
-        'pwa-maskable-512x512.png',
-      ],
+      includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'icon.svg'],
       manifest: {
         id: './',
         name: 'JM Alquiler - Premium Car Management',
@@ -53,11 +45,32 @@ export default defineConfig({
         ],
       },
       workbox: {
-        maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
-        globPatterns: ['**/*.{js,css,html,ico,png,jpg,svg,woff,woff2}'],
+        cleanupOutdatedCaches: true,
+        clientsClaim: true,
+        skipWaiting: true,
+        // Precache only the lightweight app shell so mobile installs load in under a second
+        globPatterns: ['index.html', 'manifest.webmanifest', 'assets/index-*.{js,css}', 'icon.svg', 'favicon.ico'],
+        globIgnores: ['**/assets/aistudio/**', '**/vehicles/*.png'],
         navigateFallback: 'index.html',
         navigateFallbackDenylist: [/\/api\//],
         runtimeCaching: [
+          {
+            urlPattern: ({ request, sameOrigin, url }) =>
+              sameOrigin &&
+              request.destination === 'image' &&
+              !url.pathname.includes('/assets/aistudio/'),
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'jm-local-images-v2',
+              expiration: {
+                maxEntries: 40,
+                maxAgeSeconds: 60 * 60 * 24 * 30,
+              },
+              cacheableResponse: {
+                statuses: [0, 200],
+              },
+            },
+          },
           {
             urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
             handler: 'CacheFirst',
@@ -119,21 +132,11 @@ export default defineConfig({
         ],
       },
       devOptions: {
-        enabled: true,
-        type: 'module',
-        navigateFallback: 'index.html',
+        enabled: false,
       },
     }),
   ],
   build: {
-    rollupOptions: {
-      output: {
-        manualChunks: {
-          recharts: ['recharts'],
-          jspdf: ['jspdf'],
-          xlsx: ['xlsx'],
-        },
-      },
-    },
+    chunkSizeWarningLimit: 1200,
   },
 });
