@@ -729,7 +729,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const handleRunAiAnalysis = async () => {
     setLoadingAi(true);
     try {
-      const text = await geminiService.analyzeBusiness(rates);
+      const text = await geminiService.analyzeBusiness(data, rates);
       setAiAnalysis(text);
     } catch (err: any) {
       setAiAnalysis(`No se pudo generar el reporte: ${err.message}`);
@@ -1127,7 +1127,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </div>
           </div>
 
-          {/* Server-Side Gemini Business Intelligence */}
+          {/* Resumen Ejecutivo Local (datos reales de Supabase) */}
           <div className="bg-[#181214] dark:bg-[#1A1215] dark:border dark:border-[#D4AF37]/30 text-white rounded-2xl p-6 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div className="flex items-center gap-3">

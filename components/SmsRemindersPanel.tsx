@@ -216,20 +216,18 @@ export const SmsRemindersPanel: React.FC<SmsRemindersPanelProps> = ({ onNotify }
         </div>
       )}
 
-      {/* Honest Server Secret Requirement Notice */}
+      {/* Direct Supabase Mode Notice */}
       {overview && !overview.providerConfigured && (
         <div className="p-4 rounded-2xl bg-amber-50 dark:bg-[#231B10] border border-amber-200 dark:border-[#D4AF37]/40 text-xs text-amber-950 dark:text-[#F4E1A6] space-y-1.5 leading-relaxed">
           <p className="font-semibold flex items-center gap-2">
             <AlertTriangle size={15} className="text-amber-700 dark:text-[#D4AF37] shrink-0" />
-            El despacho automático aún requiere configurar Twilio en el servidor
+            Modo directo con Supabase (envío desde tu dispositivo)
           </p>
           <p className="text-amber-900/90 dark:text-[#DECFA0]">
-            Para activar el envío automático en segundo plano y los botones de disparo directo, define{' '}
-            <code className="font-mono font-semibold">TWILIO_ACCOUNT_SID</code>,{' '}
-            <code className="font-mono font-semibold">TWILIO_AUTH_TOKEN</code> y{' '}
-            <code className="font-mono font-semibold">TWILIO_FROM_NUMBER</code> en las variables seguras
-            del servidor. Por seguridad, estas credenciales nunca se solicitan ni guardan desde el navegador.
-            Mientras tanto puedes personalizar tu plantilla y usar <strong>SMS manual</strong> desde tu teléfono.
+            Como la aplicación opera únicamente con Supabase sin servidor externo, el envío
+            automático en segundo plano está desactivado. Puedes guardar tu plantilla aquí y enviar
+            cada recordatorio en un toque con <strong>SMS manual</strong> desde tu teléfono o por
+            WhatsApp.
           </p>
         </div>
       )}

@@ -75,11 +75,14 @@ const App: React.FC = () => {
     end?: string;
   } | null>(null);
 
-  // Admin authentication & data state (token kept strictly in memory inside apiService)
-  const [authMode, setAuthMode] = useState<'env' | 'claimed' | 'unclaimed' | null>(null);
+  // Admin authentication & data state (managed directly via Supabase Auth)
+  const [authMode, setAuthMode] = useState<'claimed' | 'unclaimed' | 'unconfigured' | null>(null);
+  const [isRegisterMode, setIsRegisterMode] = useState(false);
+  const [adminEmailInput, setAdminEmailInput] = useState('');
   const [adminPassInput, setAdminPassInput] = useState('');
   const [adminPassConfirm, setAdminPassConfirm] = useState('');
   const [authError, setAuthError] = useState('');
+  const [authInfo, setAuthInfo] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
   const [adminData, setAdminData] = useState<AppData | null>(null);
 
@@ -96,14 +99,15 @@ const App: React.FC = () => {
   }, []);
 
   const loadAdminOverview = useCallback(async () => {
-    if (!apiService.hasToken()) return;
+    const active = await apiService.hasActiveSession();
+    if (!active) return;
     try {
       const overview = await apiService.getAdminOverview();
       setAdminData(overview);
       await loadCatalog();
     } catch (err: any) {
       setAuthError(err.message || 'Sesión expirada. Ingresa nuevamente.');
-      apiService.logoutAdmin();
+      await apiService.logoutAdmin();
       setAdminData(null);
     }
   }, [loadCatalog]);
@@ -126,33 +130,65 @@ const App: React.FC = () => {
   }, [loadCatalog]);
 
   useEffect(() => {
-    if (activeTab === Tab.ADMIN && authMode === null) {
-      apiService
-        .getAuthStatus()
-        .then((res) => setAuthMode(res.mode))
-        .catch(() => setAuthMode('env'));
-    }
-  }, [activeTab, authMode]);
+    if (activeTab !== Tab.ADMIN || authMode !== null) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await apiService.getAuthStatus();
+        if (cancelled) return;
+        setAuthMode(res.mode);
+        setIsRegisterMode(res.mode === 'unclaimed');
+        if (res.configured && (await apiService.hasActiveSession()) && !cancelled) {
+          await loadAdminOverview();
+        }
+      } catch {
+        if (!cancelled) {
+          setAuthMode('unconfigured');
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, authMode, loadAdminOverview]);
 
   const handleAdminSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError('');
+    setAuthInfo('');
+    const email = adminEmailInput.trim();
+    if (!email || !email.includes('@')) {
+      setAuthError('Ingresa un correo electrónico válido.');
+      return;
+    }
     setAuthLoading(true);
     try {
-      if (authMode === 'unclaimed') {
-        if (adminPassInput.trim().length < 4) {
-          throw new Error('La clave inicial debe tener al menos 4 caracteres.');
+      const creatingAdmin = authMode === 'unclaimed' && isRegisterMode;
+      if (creatingAdmin) {
+        if (adminPassInput.length < 6) {
+          throw new Error('La contraseña inicial debe tener al menos 6 caracteres.');
         }
         if (adminPassInput !== adminPassConfirm) {
-          throw new Error('Las claves ingresadas no coinciden.');
+          throw new Error('Las contraseñas ingresadas no coinciden.');
         }
-        await apiService.claimAdminPasscode(adminPassInput);
+        const result = await apiService.claimAdminAccount(email, adminPassInput);
+        setAdminPassInput('');
+        setAdminPassConfirm('');
+        if (result.needsEmailConfirmation) {
+          setAuthInfo(
+            'Cuenta creada en Supabase. Confirma tu correo desde tu bandeja de entrada y luego inicia sesión aquí para activar tu acceso administrador.'
+          );
+          setIsRegisterMode(false);
+          return;
+        }
         setAuthMode('claimed');
+        setIsRegisterMode(false);
       } else {
-        await apiService.loginAdmin(adminPassInput);
+        await apiService.loginAdmin(email, adminPassInput);
+        setAdminPassInput('');
+        setAdminPassConfirm('');
+        setAuthMode('claimed');
       }
-      setAdminPassInput('');
-      setAdminPassConfirm('');
       await loadAdminOverview();
     } catch (err: any) {
       setAuthError(err.message || 'No se pudo iniciar sesión.');
@@ -161,9 +197,11 @@ const App: React.FC = () => {
     }
   };
 
-  const handleLogout = () => {
-    apiService.logoutAdmin();
+  const handleLogout = async () => {
+    await apiService.logoutAdmin();
     setAdminData(null);
+    setAuthError('');
+    setAuthInfo('');
     setActiveTab(Tab.RESERVATIONS);
   };
 
@@ -806,92 +844,156 @@ const App: React.FC = () => {
                 />
               </Suspense>
             ) : (
-              <div className="max-w-md mx-auto px-6 py-20 animate-fadeIn">
-                <form
-                  onSubmit={handleAdminSubmit}
-                  className="bg-white dark:bg-[#151012] border border-[#E5DDD8] dark:border-[#2D2326] rounded-2xl p-8 space-y-5 shadow-sm"
-                >
-                  <div className="w-12 h-12 rounded-xl bg-[#F6F3EE] dark:bg-[#22191C] text-[#600010] dark:text-[#D4AF37] flex items-center justify-center">
-                    {authMode === 'unclaimed' ? <KeyRound size={22} /> : <Fingerprint size={22} />}
-                  </div>
-
-                  <div>
-                    <h2 className="text-2xl font-bold luxury-title text-[#181214] dark:text-[#F7F2EB]">
-                      {authMode === 'unclaimed'
-                        ? 'Activar PIN de Administrador'
-                        : 'Acceso al Panel Ejecutivo'}
-                    </h2>
-                    <p className="text-xs text-neutral-500 dark:text-[#A99EA1] mt-1 leading-relaxed">
-                      {authMode === 'unclaimed'
-                        ? 'Primer acceso detectado: registra el PIN maestro (4 o más caracteres) para proteger finanzas, clientes fijos y mantenimiento.'
-                        : 'Ingresa el PIN ejecutivo para acceder a contratos, mantenimiento preventivo, clientes fijos, recordatorios SMS y finanzas.'}
-                    </p>
-                  </div>
-
-                  {apiService.isStaticMode() && (
-                    <div className="p-3 rounded-xl bg-amber-50 dark:bg-[#231B10] border border-amber-200 dark:border-[#D4AF37]/40 text-xs text-amber-900 dark:text-[#F3DF9E] leading-relaxed">
-                      Estás navegando una compilación estática sin servidor conectado. Para operar el
-                      Panel Ejecutivo y reservas en Supabase, configura la variable{' '}
-                      <code className="font-mono font-semibold">VITE_API_BASE_URL</code> en GitHub
-                      Actions o abre el enlace publicado del servidor.
-                    </div>
-                  )}
-
-                  {authError && (
-                    <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-xs text-red-800 dark:text-red-300">
-                      {authError}
-                    </div>
-                  )}
-
-                  <div className="space-y-3">
-                    <div>
-                      <label className="block text-xs font-medium text-neutral-700 dark:text-[#D9CFD2] mb-1">
-                        {authMode === 'unclaimed' ? 'Nuevo PIN de acceso' : 'PIN de administrador'}
-                      </label>
-                      <input
-                        type="password"
-                        inputMode="numeric"
-                        autoComplete="current-password"
-                        required
-                        value={adminPassInput}
-                        onChange={(e) => setAdminPassInput(e.target.value)}
-                        placeholder="••••"
-                        className="w-full px-4 py-3 rounded-xl border border-[#DFD6D0] dark:border-[#362B2E] bg-white dark:bg-[#120D0F] text-[#181214] dark:text-[#F7F2EB] text-sm font-mono tracking-[0.25em] focus:outline-none focus:border-[#600010] dark:focus:border-[#D4AF37]"
-                      />
-                    </div>
-
-                    {authMode === 'unclaimed' && (
-                      <div>
-                        <label className="block text-xs font-medium text-neutral-700 dark:text-[#D9CFD2] mb-1">
-                          Confirmar PIN
-                        </label>
-                        <input
-                          type="password"
-                          inputMode="numeric"
-                          autoComplete="new-password"
-                          required
-                          value={adminPassConfirm}
-                          onChange={(e) => setAdminPassConfirm(e.target.value)}
-                          placeholder="••••"
-                          className="w-full px-4 py-3 rounded-xl border border-[#DFD6D0] dark:border-[#362B2E] bg-white dark:bg-[#120D0F] text-[#181214] dark:text-[#F7F2EB] text-sm font-mono tracking-[0.25em] focus:outline-none focus:border-[#600010] dark:focus:border-[#D4AF37]"
-                        />
+              (() => {
+                const creatingAdmin = authMode === 'unclaimed' && isRegisterMode;
+                const configProblem = apiService.getConfigProblem();
+                const isUnconfigured =
+                  authMode === 'unconfigured' ||
+                  Boolean(configProblem) ||
+                  (authMode !== null && !apiService.isConfigured());
+                return (
+                  <div className="max-w-md mx-auto px-6 py-20 animate-fadeIn">
+                    <form
+                      onSubmit={handleAdminSubmit}
+                      className="bg-white dark:bg-[#151012] border border-[#E5DDD8] dark:border-[#2D2326] rounded-2xl p-8 space-y-5 shadow-sm"
+                    >
+                      <div className="w-12 h-12 rounded-xl bg-[#F6F3EE] dark:bg-[#22191C] text-[#600010] dark:text-[#D4AF37] flex items-center justify-center">
+                        {creatingAdmin ? <KeyRound size={22} /> : <Fingerprint size={22} />}
                       </div>
-                    )}
-                  </div>
 
-                  <button
-                    type="submit"
-                    disabled={authLoading}
-                    className="w-full py-3 rounded-xl bg-[#600010] dark:bg-[#D4AF37] text-white dark:text-[#140F10] text-sm font-semibold hover:bg-[#42000B] dark:hover:bg-[#e2c258] transition-colors disabled:opacity-60"
-                  >
-                    {authLoading
-                      ? 'Verificando...'
-                      : authMode === 'unclaimed'
-                      ? 'Guardar PIN y Entrar'
-                      : 'Ingresar al Panel'}
-                  </button>
-                </form>
-              </div>
+                      <div>
+                        <h2 className="text-2xl font-bold luxury-title text-[#181214] dark:text-[#F7F2EB]">
+                          {creatingAdmin
+                            ? 'Crear Cuenta de Administrador'
+                            : 'Acceso al Panel Ejecutivo'}
+                        </h2>
+                        <p className="text-xs text-neutral-500 dark:text-[#A99EA1] mt-1 leading-relaxed">
+                          {creatingAdmin
+                            ? 'Primer acceso en Supabase: registra tu correo y contraseña (mínimo 6 caracteres). Esta cuenta quedará bloqueada como administradora exclusiva.'
+                            : 'Inicia sesión con tu correo y contraseña de Supabase para gestionar flota, reservas, clientes fijos, mantenimiento y finanzas.'}
+                        </p>
+                      </div>
+
+                      {isUnconfigured && (
+                        <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-[#231B10] border border-amber-200 dark:border-[#D4AF37]/40 text-xs text-amber-900 dark:text-[#F3DF9E] leading-relaxed">
+                          {configProblem ? (
+                            configProblem
+                          ) : (
+                            <>
+                              Falta conectar tu base de datos de Supabase. En tu repositorio de
+                              GitHub ve a{' '}
+                              <span className="font-semibold">
+                                Configuración → Secretos y variables → Acciones → Variables
+                              </span>{' '}
+                              y agrega{' '}
+                              <code className="font-mono font-semibold">VITE_SUPABASE_URL</code> y{' '}
+                              <code className="font-mono font-semibold">
+                                VITE_SUPABASE_ANON_KEY
+                              </code>{' '}
+                              (clave pública anon), luego ejecuta{' '}
+                              <code className="font-mono font-semibold">supabase/schema.sql</code>{' '}
+                              en el SQL Editor de Supabase.
+                            </>
+                          )}
+                        </div>
+                      )}
+
+                      {authInfo && (
+                        <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 text-xs text-emerald-900 dark:text-emerald-200 leading-relaxed">
+                          {authInfo}
+                        </div>
+                      )}
+
+                      {authError && (
+                        <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-xs text-red-800 dark:text-red-300 leading-relaxed">
+                          {authError}
+                        </div>
+                      )}
+
+                      <div className="space-y-3">
+                        <div>
+                          <label className="block text-xs font-medium text-neutral-700 dark:text-[#D9CFD2] mb-1">
+                            Correo de administrador
+                          </label>
+                          <input
+                            type="email"
+                            autoComplete="email"
+                            required
+                            value={adminEmailInput}
+                            onChange={(e) => setAdminEmailInput(e.target.value)}
+                            placeholder="admin@jmalquiler.com"
+                            className="w-full px-4 py-3 rounded-xl border border-[#DFD6D0] dark:border-[#362B2E] bg-white dark:bg-[#120D0F] text-[#181214] dark:text-[#F7F2EB] text-sm focus:outline-none focus:border-[#600010] dark:focus:border-[#D4AF37]"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-medium text-neutral-700 dark:text-[#D9CFD2] mb-1">
+                            {creatingAdmin ? 'Nueva contraseña' : 'Contraseña'}
+                          </label>
+                          <input
+                            type="password"
+                            autoComplete={creatingAdmin ? 'new-password' : 'current-password'}
+                            minLength={creatingAdmin ? 6 : undefined}
+                            required
+                            value={adminPassInput}
+                            onChange={(e) => setAdminPassInput(e.target.value)}
+                            placeholder="••••••••"
+                            className="w-full px-4 py-3 rounded-xl border border-[#DFD6D0] dark:border-[#362B2E] bg-white dark:bg-[#120D0F] text-[#181214] dark:text-[#F7F2EB] text-sm focus:outline-none focus:border-[#600010] dark:focus:border-[#D4AF37]"
+                          />
+                        </div>
+
+                        {creatingAdmin && (
+                          <div>
+                            <label className="block text-xs font-medium text-neutral-700 dark:text-[#D9CFD2] mb-1">
+                              Confirmar contraseña
+                            </label>
+                            <input
+                              type="password"
+                              autoComplete="new-password"
+                              minLength={6}
+                              required
+                              value={adminPassConfirm}
+                              onChange={(e) => setAdminPassConfirm(e.target.value)}
+                              placeholder="••••••••"
+                              className="w-full px-4 py-3 rounded-xl border border-[#DFD6D0] dark:border-[#362B2E] bg-white dark:bg-[#120D0F] text-[#181214] dark:text-[#F7F2EB] text-sm focus:outline-none focus:border-[#600010] dark:focus:border-[#D4AF37]"
+                            />
+                          </div>
+                        )}
+                      </div>
+
+                      <button
+                        type="submit"
+                        disabled={authLoading || isUnconfigured || authMode === null}
+                        className="w-full py-3 rounded-xl bg-[#600010] dark:bg-[#D4AF37] text-white dark:text-[#140F10] text-sm font-semibold hover:bg-[#42000B] dark:hover:bg-[#e2c258] transition-colors disabled:opacity-60"
+                      >
+                        {authLoading
+                          ? 'Verificando...'
+                          : authMode === null
+                          ? 'Conectando con Supabase...'
+                          : creatingAdmin
+                          ? 'Crear Cuenta y Entrar'
+                          : 'Ingresar al Panel'}
+                      </button>
+
+                      {authMode === 'unclaimed' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsRegisterMode((prev) => !prev);
+                            setAuthError('');
+                            setAuthInfo('');
+                          }}
+                          className="w-full text-center text-xs text-neutral-500 dark:text-[#A99EA1] hover:text-[#600010] dark:hover:text-[#D4AF37] transition-colors pt-1"
+                        >
+                          {isRegisterMode
+                            ? '¿Ya creaste tu usuario en Supabase? Iniciar sesión'
+                            : '¿Primer acceso? Registrar cuenta administradora'}
+                        </button>
+                      )}
+                    </form>
+                  </div>
+                );
+              })()
             )}
           </div>
         )}
